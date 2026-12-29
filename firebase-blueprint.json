@@ -36,7 +36,10 @@
             "General"
           ]
         },
+        "isDepartmentHead": { "type": "boolean" },
         "isActive": { "type": "boolean" },
+        "authProvider": { "type": "string", "enum": ["google", "password"] },
+        "username": { "type": "string", "maxLength": 64 },
         "masterPermissions": {
           "type": "object",
           "description": "Per-user toggle flags granting create/edit/delete access to each static master registry."
@@ -449,6 +452,33 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["code", "name", "registrationNo", "country", "city", "currency", "fiscalYearStart", "contactEmail", "contactPhone", "divisions", "enabledModules", "status", "isDefault", "ownerId", "createdAt", "updatedAt"]
+    },
+    "UserInvite": {
+      "title": "UserInvite",
+      "description": "Admin pre-authorized user invitation applied automatically when the user signs in with Google.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 180 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "sales_head", "planning_head", "purchasing_head", "production_head", "logistics_head", "engineering_head", "finance_head", "viewer"]
+        },
+        "department": {
+          "type": "string",
+          "enum": ["Executive", "Sales", "Planning", "Purchasing", "Production", "Logistics", "Engineering", "Finance", "General"]
+        },
+        "isDepartmentHead": { "type": "boolean" },
+        "masterPermissions": { "type": "object" },
+        "isActive": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["Pending Sign-In", "Accepted"] },
+        "invitedBy": { "type": "string", "maxLength": 120 },
+        "acceptedUid": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "displayName", "role", "department", "masterPermissions", "isActive", "status", "invitedBy", "ownerId", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -468,6 +498,7 @@
     "/shipments/{shipmentId}": { "schema": { "$ref": "#/entities/Shipment" }, "description": "Outbound delivery orders and tracking." },
     "/invoices/{invoiceId}": { "schema": { "$ref": "#/entities/Invoice" }, "description": "AR invoices and cash receipts." },
     "/companies/{companyId}": { "schema": { "$ref": "#/entities/Company" }, "description": "Multi-company legal entities with enable/disable status and per-module feature switches." },
+    "/userInvites/{inviteId}": { "schema": { "$ref": "#/entities/UserInvite" }, "description": "Pre-authorized user invitations matched by email on first sign-in." },
     "/meta/{metaId}": { "schema": { "$ref": "#/entities/MetaFlag" }, "description": "One-time operational sentinel flags." }
   }
 }

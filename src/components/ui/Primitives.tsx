@@ -28,11 +28,11 @@ export function formatTimestamp(ts: unknown): string {
 export function StatusText({ status }: { status: string }) {
   let color = 'text-slate-600';
   if (
-    ['Active', 'Enabled', 'Approved', 'Released', 'Operational', 'In Stock', 'Paid', 'Completed', 'Delivered', 'Received', 'APPROVE', 'CREATE', 'Awarded'].includes(status)
+    ['Active', 'Enabled', 'Accepted', 'Approved', 'Released', 'Operational', 'In Stock', 'Paid', 'Completed', 'Delivered', 'Received', 'APPROVE', 'CREATE', 'Awarded'].includes(status)
   ) {
     color = 'text-emerald-700';
   } else if (
-    ['In Production', 'Confirmed', 'Planned', 'Issued', 'Packed', 'Dispatched', 'Partial', 'Partially Received', 'QA Inspection', 'High', 'Conditional', 'Standby', 'Maintenance', 'Draft', 'Pending Pick', 'Quote', 'Pending Approval', 'UPDATE', 'PERMISSION_CHANGE', 'RFQ Open', 'Quoted'].includes(status)
+    ['In Production', 'Confirmed', 'Planned', 'Issued', 'Packed', 'Dispatched', 'Partial', 'Partially Received', 'QA Inspection', 'High', 'Conditional', 'Standby', 'Maintenance', 'Draft', 'Pending Pick', 'Quote', 'Pending Approval', 'Pending Sign-In', 'UPDATE', 'PERMISSION_CHANGE', 'RFQ Open', 'Quoted'].includes(status)
   ) {
     color = 'text-amber-700';
   } else if (

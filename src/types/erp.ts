@@ -210,10 +210,48 @@ export interface UserProfile {
   email: string;
   role: UserRole;
   department: Department;
+  isDepartmentHead?: boolean;
   isActive: boolean;
+  authProvider?: 'google' | 'password';
+  username?: string;
   masterPermissions?: MasterPermissions;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export const LOCAL_USERNAME_DOMAIN = 'users.forgeline.app';
+
+export function resolveLoginEmail(identifier: string): string {
+  const cleaned = identifier.trim().toLowerCase();
+  if (!cleaned) return '';
+  if (cleaned.includes('@')) return cleaned;
+  const safeUser = cleaned.replace(/[^a-z0-9._-]/g, '');
+  return safeUser ? `${safeUser}@${LOCAL_USERNAME_DOMAIN}` : '';
+}
+
+export function isLocalUsernameEmail(email: string): boolean {
+  return email.trim().toLowerCase().endsWith(`@${LOCAL_USERNAME_DOMAIN}`);
+}
+
+export interface UserInvite {
+  id: string;
+  email: string;
+  displayName: string;
+  role: UserRole;
+  department: Department;
+  isDepartmentHead?: boolean;
+  masterPermissions: MasterPermissions;
+  isActive: boolean;
+  status: 'Pending Sign-In' | 'Accepted';
+  invitedBy: string;
+  acceptedUid?: string;
+  ownerId: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export function emailToInviteId(email: string): string {
+  return `inv-${email.trim().toLowerCase().replace(/[^a-z0-9]/g, '_')}`.slice(0, 128);
 }
 
 export interface Customer extends BaseRecord {
@@ -518,6 +556,79 @@ export const ROLE_DEPARTMENT: Record<UserRole, Department> = {
   finance_head: 'Finance',
   viewer: 'General',
 };
+
+export const ALL_DEPARTMENTS: Department[] = [
+  'Executive',
+  'Sales',
+  'Engineering',
+  'Planning',
+  'Purchasing',
+  'Production',
+  'Logistics',
+  'Finance',
+  'General',
+];
+
+export const USER_ASSIGNABLE_DEPARTMENTS: Department[] = ALL_DEPARTMENTS.filter(
+  (d) => d !== 'Executive',
+);
+
+export const DEPARTMENT_MASTER_KEY: Partial<Record<Department, MasterPermissionKey>> = {
+  Sales: 'customers',
+  Engineering: 'boms',
+  Planning: 'workCenters',
+  Purchasing: 'vendors',
+  Production: 'shifts',
+  Logistics: 'inventory',
+  Finance: 'financeTerms',
+};
+
+export function resolveRoleFromDepartment(
+  department: Department,
+  isDepartmentHead: boolean,
+): UserRole {
+  if (department === 'Executive') return 'admin';
+  if (!isDepartmentHead || department === 'General') return 'viewer';
+  switch (department) {
+    case 'Sales':
+      return 'sales_head';
+    case 'Engineering':
+      return 'engineering_head';
+    case 'Planning':
+      return 'planning_head';
+    case 'Purchasing':
+      return 'purchasing_head';
+    case 'Production':
+      return 'production_head';
+    case 'Logistics':
+      return 'logistics_head';
+    case 'Finance':
+      return 'finance_head';
+    default:
+      return 'viewer';
+  }
+}
+
+export function deriveIsDepartmentHead(role: UserRole, explicit?: boolean): boolean {
+  if (role === 'admin') return true;
+  if (typeof explicit === 'boolean') return explicit;
+  return role !== 'viewer';
+}
+
+export function hasAnyMasterPermissionFlag(perms?: MasterPermissions): boolean {
+  if (!perms) return false;
+  return MASTER_PERMISSION_KEYS.some((k) => Boolean(perms[k]));
+}
+
+export function formatUserRoleSummary(
+  department: Department,
+  isDepartmentHead: boolean,
+  role?: UserRole,
+): string {
+  if (role === 'admin' || department === 'Executive') return 'System Admin';
+  if (department === 'General') return 'General · Staff';
+  return `${department} · ${isDepartmentHead ? 'Dept. Head' : 'Staff'}`;
+}
 
 export const ALL_ROLES: UserRole[] = [
   'admin',

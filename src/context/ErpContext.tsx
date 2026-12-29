@@ -7,9 +7,13 @@ import React, {
   useState,
 } from 'react';
 import {
+  createUserWithEmailAndPassword,
   onAuthStateChanged,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
   type User,
 } from 'firebase/auth';
 import {
@@ -25,7 +29,13 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import { auth, BOOTSTRAP_ADMIN_EMAIL, db, googleProvider } from '../firebase/config';
+import {
+  auth,
+  BOOTSTRAP_ADMIN_EMAIL,
+  db,
+  getSecondaryAuth,
+  googleProvider,
+} from '../firebase/config';
 import {
   formatUserFriendlyError,
   handleFirestoreError,
@@ -45,6 +55,7 @@ import {
   type CompanyModuleKey,
   type CompanyStatus,
   type Customer,
+  type Department,
   type FinanceTerm,
   type InventoryItem,
   type Invoice,
@@ -57,11 +68,17 @@ import {
   type SalesOrder,
   type Shift,
   type Shipment,
+  type UserInvite,
   type UserProfile,
   type UserRole,
   type Vendor,
   type WorkCenter,
   type WorkOrder,
+  deriveIsDepartmentHead,
+  emailToInviteId,
+  isLocalUsernameEmail,
+  resolveLoginEmail,
+  resolveRoleFromDepartment,
 } from '../types/erp';
 import { seedSampleErpData } from '../utils/seedData';
 
@@ -206,11 +223,13 @@ interface ErpContextValue {
   companyRecordCounts: Record<string, number>;
   isModuleEnabled: (key: CompanyModuleKey) => boolean;
   usersList: UserProfile[];
+  userInvites: UserInvite[];
   auditLogs: AuditLogEntry[];
   toasts: ToastNotice[];
   dismissToast: (id: string) => void;
   notify: (tone: ToastNotice['tone'], message: string) => void;
   signInGoogle: () => Promise<void>;
+  signInLocal: (identifier: string, password: string) => Promise<void>;
   signOutUser: () => Promise<void>;
   refreshAll: () => Promise<void>;
   runSampleSeed: () => Promise<void>;
@@ -238,11 +257,56 @@ interface ErpContextValue {
     role: UserRole,
     isActive: boolean,
   ) => Promise<void>;
+  updateUserAccess: (
+    targetUid: string,
+    input: {
+      department: Department;
+      isDepartmentHead: boolean;
+      isActive: boolean;
+      masterPermissions?: MasterPermissions;
+    },
+  ) => Promise<void>;
   updateUserMasterPermission: (
     targetUid: string,
     key: MasterPermissionKey,
     enabled: boolean,
   ) => Promise<void>;
+  updateUserMasterPermissionsBatch: (
+    targetUid: string,
+    nextPerms: MasterPermissions,
+    summaryText: string,
+  ) => Promise<void>;
+  createUserInvite: (input: {
+    email: string;
+    displayName: string;
+    department: Department;
+    isDepartmentHead: boolean;
+    isActive: boolean;
+    masterPermissions: MasterPermissions;
+  }) => Promise<void>;
+  updateUserInvite: (
+    inviteId: string,
+    patch: {
+      displayName: string;
+      department: Department;
+      isDepartmentHead: boolean;
+      masterPermissions: MasterPermissions;
+      isActive: boolean;
+      status: 'Pending Sign-In' | 'Accepted';
+    },
+  ) => Promise<void>;
+  deleteUserInvite: (inviteId: string) => Promise<void>;
+  createLocalUser: (input: {
+    displayName: string;
+    username?: string;
+    email: string;
+    password: string;
+    department: Exclude<Department, 'Executive'>;
+    isDepartmentHead: boolean;
+    isActive: boolean;
+    masterPermissions: MasterPermissions;
+  }) => Promise<void>;
+  sendUserPasswordReset: (email: string) => Promise<void>;
   toggleCompanyStatus: (companyId: string, nextStatus: CompanyStatus) => Promise<void>;
   toggleCompanyModule: (
     companyId: string,
@@ -294,6 +358,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     }
   });
   const [usersList, setUsersList] = useState<UserProfile[]>([]);
+  const [userInvites, setUserInvites] = useState<UserInvite[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
 
@@ -634,10 +699,20 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (isRealAdmin) {
-        const usersData = await fetchCollection<UserProfile>('users');
+        const [usersData, invitesData] = await Promise.all([
+          fetchCollection<UserProfile>('users'),
+          fetchCollection<UserInvite>('userInvites'),
+        ]);
         setUsersList(usersData);
+        setUserInvites(
+          [...invitesData].sort((a, b) => {
+            if (a.status !== b.status) return a.status === 'Pending Sign-In' ? -1 : 1;
+            return a.displayName.localeCompare(b.displayName);
+          }),
+        );
       } else {
         setUsersList([]);
+        setUserInvites([]);
       }
     } catch (error) {
       notify('error', formatUserFriendlyError(error));
@@ -655,20 +730,90 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       }
       const isBootstrap =
         firebaseUser.email === BOOTSTRAP_ADMIN_EMAIL && firebaseUser.emailVerified;
-      const newProfile = {
-        uid: firebaseUser.uid,
-        displayName: (firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'ERP User').slice(0, 120),
-        email: (firebaseUser.email || '').slice(0, 180),
-        role: isBootstrap ? 'admin' : 'viewer',
-        department: isBootstrap ? 'Executive' : 'General',
-        isActive: true,
-        masterPermissions: isBootstrap
-          ? { ...ALL_MASTER_PERMISSIONS }
-          : { ...EMPTY_MASTER_PERMISSIONS },
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
+
+      // Prevent unprovisioned unverified email/password self-signups from entering the ERP
+      if (!isBootstrap && !firebaseUser.emailVerified) {
+        await signOut(auth);
+        throw new Error(
+          'This account has not been provisioned by an administrator yet. Ask an Admin to create your local user in Access Control.',
+        );
+      }
+
+      // Attempt to claim an Admin pre-authorized invite matching this verified email
+      let claimedInvite: { id: string; data: UserInvite } | null = null;
+      if (!isBootstrap && firebaseUser.email && firebaseUser.emailVerified) {
+        const normalizedEmail = firebaseUser.email.trim().toLowerCase();
+        const inviteId = emailToInviteId(normalizedEmail);
+        try {
+          const inviteSnap = await getDoc(doc(db, 'userInvites', inviteId));
+          if (inviteSnap.exists()) {
+            const inviteData = inviteSnap.data() as UserInvite;
+            if (
+              inviteData.status === 'Pending Sign-In' &&
+              inviteData.email?.toLowerCase() === normalizedEmail
+            ) {
+              claimedInvite = { id: inviteSnap.id, data: inviteData };
+            }
+          }
+        } catch {
+          // Safely fall back to standard viewer profile creation if invite lookup is unavailable
+          claimedInvite = null;
+        }
+      }
+
+      const fallbackName = (
+        firebaseUser.displayName ||
+        firebaseUser.email?.split('@')[0] ||
+        'ERP User'
+      ).slice(0, 120);
+
+      const newProfile = claimedInvite
+        ? {
+            uid: firebaseUser.uid,
+            displayName: (claimedInvite.data.displayName || fallbackName).slice(0, 120),
+            email: (firebaseUser.email || '').trim().toLowerCase().slice(0, 180),
+            role: claimedInvite.data.role,
+            department: claimedInvite.data.department,
+            isDepartmentHead: deriveIsDepartmentHead(
+              claimedInvite.data.role,
+              claimedInvite.data.isDepartmentHead,
+            ),
+            isActive: Boolean(claimedInvite.data.isActive),
+            authProvider: 'google' as const,
+            masterPermissions: claimedInvite.data.masterPermissions,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }
+        : {
+            uid: firebaseUser.uid,
+            displayName: fallbackName,
+            email: (firebaseUser.email || '').slice(0, 180),
+            role: isBootstrap ? 'admin' : 'viewer',
+            department: isBootstrap ? 'Executive' : 'General',
+            isDepartmentHead: isBootstrap,
+            isActive: true,
+            authProvider: 'google' as const,
+            masterPermissions: isBootstrap
+              ? { ...ALL_MASTER_PERMISSIONS }
+              : { ...EMPTY_MASTER_PERMISSIONS },
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+
       await setDoc(ref, newProfile);
+
+      if (claimedInvite) {
+        try {
+          await updateDoc(doc(db, 'userInvites', claimedInvite.id), {
+            status: 'Accepted',
+            acceptedUid: firebaseUser.uid,
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Profile is already provisioned; leave invite update silent if network blips
+        }
+      }
+
       const saved = await getDoc(ref);
       return saved.exists() ? ({ id: saved.id, ...saved.data() } as UserProfile) : null;
     } catch (error) {
@@ -705,6 +850,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         setRawInvoices([]);
         setCompanies([]);
         setUsersList([]);
+        setUserInvites([]);
         setAuditLogs([]);
       }
       setAuthReady(true);
@@ -725,6 +871,48 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       notify('error', formatUserFriendlyError(error));
     }
   }, [notify]);
+
+  const mapAuthErrorMessage = (error: unknown): string => {
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code || '')
+        : '';
+    switch (code) {
+      case 'auth/operation-not-allowed':
+        return 'Email/Password sign-in is not enabled yet. Enable it in Firebase Console → Authentication → Sign-in method.';
+      case 'auth/invalid-credential':
+      case 'auth/wrong-password':
+      case 'auth/user-not-found':
+        return 'Invalid email/username or password. Please check with your administrator.';
+      case 'auth/user-disabled':
+        return 'This account has been disabled by an administrator.';
+      case 'auth/email-already-in-use':
+        return 'An account with this email or username already exists.';
+      case 'auth/weak-password':
+        return 'Password must be at least 6 characters long.';
+      case 'auth/invalid-email':
+        return 'Please enter a valid email address or alphanumeric username.';
+      case 'auth/too-many-requests':
+        return 'Too many attempts. Please wait a moment and try again.';
+      default:
+        return formatUserFriendlyError(error);
+    }
+  };
+
+  const signInLocal = useCallback(
+    async (identifier: string, password: string) => {
+      const loginEmail = resolveLoginEmail(identifier);
+      if (!loginEmail || !password) {
+        throw new Error('Please enter your email or username and password.');
+      }
+      try {
+        await signInWithEmailAndPassword(auth, loginEmail, password);
+      } catch (error) {
+        throw new Error(mapAuthErrorMessage(error));
+      }
+    },
+    [],
+  );
 
   const signOutUser = useCallback(async () => {
     try {
@@ -899,6 +1087,70 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     [getLocalRecord, profile, user, writeAuditLog, notify, refreshAll],
   );
 
+  const updateUserAccess = useCallback(
+    async (
+      targetUid: string,
+      input: {
+        department: Department;
+        isDepartmentHead: boolean;
+        isActive: boolean;
+        masterPermissions?: MasterPermissions;
+      },
+    ) => {
+      const path = `users/${targetUid}`;
+      const before = getLocalRecord('users', targetUid);
+      const nextIsHead =
+        input.department === 'Executive'
+          ? true
+          : input.department === 'General'
+            ? false
+            : Boolean(input.isDepartmentHead);
+      const nextRole = resolveRoleFromDepartment(input.department, nextIsHead);
+      const patch: Record<string, unknown> = {
+        role: nextRole,
+        department: input.department,
+        isDepartmentHead: nextIsHead,
+        isActive: Boolean(input.isActive),
+      };
+      if (input.masterPermissions) {
+        patch.masterPermissions =
+          nextRole === 'admin'
+            ? { ...ALL_MASTER_PERMISSIONS }
+            : {
+                customers: Boolean(input.masterPermissions.customers),
+                vendors: Boolean(input.masterPermissions.vendors),
+                boms: Boolean(input.masterPermissions.boms),
+                workCenters: Boolean(input.masterPermissions.workCenters),
+                shifts: Boolean(input.masterPermissions.shifts),
+                inventory: Boolean(input.masterPermissions.inventory),
+                financeTerms: Boolean(input.masterPermissions.financeTerms),
+              };
+      }
+      try {
+        await updateDoc(doc(db, 'users', targetUid), {
+          ...patch,
+          updatedAt: serverTimestamp(),
+        });
+        const afterMerged = { ...(before || {}), ...patch };
+        const label = getRecordLabel('users', afterMerged, targetUid);
+        await writeAuditLog(
+          'users',
+          targetUid,
+          label,
+          'PERMISSION_CHANGE',
+          `Updated access: ${input.department} (${nextIsHead ? 'Dept. Head' : 'Staff'}, ${input.isActive ? 'Active' : 'Inactive'}) for ${label}`,
+          before,
+          afterMerged,
+        );
+        notify('success', `Updated access for ${String(afterMerged.displayName || label)}.`);
+        await refreshAll();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, path);
+      }
+    },
+    [getLocalRecord, writeAuditLog, notify, refreshAll],
+  );
+
   const updateUserRole = useCallback(
     async (targetUid: string, role: UserRole, isActive: boolean) => {
       const path = `users/${targetUid}`;
@@ -907,6 +1159,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       const patch = {
         role,
         department: ROLE_DEPARTMENT[role],
+        isDepartmentHead: role !== 'viewer',
         isActive,
         masterPermissions: nextPerms,
       };
@@ -968,6 +1221,353 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       }
     },
     [usersList, writeAuditLog, notify, refreshAll],
+  );
+
+  const updateUserMasterPermissionsBatch = useCallback(
+    async (targetUid: string, nextPerms: MasterPermissions, summaryText: string) => {
+      const path = `users/${targetUid}`;
+      const targetUser = usersList.find((u) => u.uid === targetUid || u.id === targetUid);
+      if (!targetUser) return;
+      const basePerms: MasterPermissions = targetUser.masterPermissions
+        ? { ...targetUser.masterPermissions }
+        : { ...ROLE_DEFAULT_MASTER_PERMISSIONS[targetUser.role] };
+      const normalized: MasterPermissions = {
+        customers: Boolean(nextPerms.customers),
+        vendors: Boolean(nextPerms.vendors),
+        boms: Boolean(nextPerms.boms),
+        workCenters: Boolean(nextPerms.workCenters),
+        shifts: Boolean(nextPerms.shifts),
+        inventory: Boolean(nextPerms.inventory),
+        financeTerms: Boolean(nextPerms.financeTerms),
+      };
+      const before = { masterPermissions: basePerms, displayName: targetUser.displayName, email: targetUser.email };
+      const after = { masterPermissions: normalized, displayName: targetUser.displayName, email: targetUser.email };
+      try {
+        await updateDoc(doc(db, 'users', targetUid), {
+          masterPermissions: normalized,
+          updatedAt: serverTimestamp(),
+        });
+        const label = getRecordLabel('users', after, targetUid);
+        await writeAuditLog(
+          'users',
+          targetUid,
+          label,
+          'PERMISSION_CHANGE',
+          summaryText,
+          before,
+          after,
+        );
+        notify('success', summaryText);
+        await refreshAll();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, path);
+      }
+    },
+    [usersList, writeAuditLog, notify, refreshAll],
+  );
+
+  const createUserInvite = useCallback(
+    async (input: {
+      email: string;
+      displayName: string;
+      department: Department;
+      isDepartmentHead: boolean;
+      isActive: boolean;
+      masterPermissions: MasterPermissions;
+    }) => {
+      if (!user) throw new Error('You must be signed in.');
+      const normalizedEmail = input.email.trim().toLowerCase();
+      const inviteId = emailToInviteId(normalizedEmail);
+      const path = `userInvites/${inviteId}`;
+      const isHead =
+        input.department === 'Executive'
+          ? true
+          : input.department === 'General'
+            ? false
+            : Boolean(input.isDepartmentHead);
+      const resolvedRole = resolveRoleFromDepartment(input.department, isHead);
+      const perms: MasterPermissions =
+        resolvedRole === 'admin'
+          ? { ...ALL_MASTER_PERMISSIONS }
+          : {
+              customers: Boolean(input.masterPermissions.customers),
+              vendors: Boolean(input.masterPermissions.vendors),
+              boms: Boolean(input.masterPermissions.boms),
+              workCenters: Boolean(input.masterPermissions.workCenters),
+              shifts: Boolean(input.masterPermissions.shifts),
+              inventory: Boolean(input.masterPermissions.inventory),
+              financeTerms: Boolean(input.masterPermissions.financeTerms),
+            };
+      const payload = {
+        email: normalizedEmail.slice(0, 180),
+        displayName: input.displayName.trim().slice(0, 120),
+        role: resolvedRole,
+        department: input.department,
+        isDepartmentHead: isHead,
+        masterPermissions: perms,
+        isActive: Boolean(input.isActive),
+        status: 'Pending Sign-In' as const,
+        invitedBy: (profile?.displayName || user.email || 'Admin').slice(0, 120),
+        ownerId: user.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      try {
+        await setDoc(doc(db, 'userInvites', inviteId), payload);
+        const label = `${payload.displayName} (${payload.email})`;
+        await writeAuditLog(
+          'users',
+          inviteId,
+          label,
+          'CREATE',
+          `Pre-authorized user ${label} in ${input.department} (${isHead ? 'Dept. Head' : 'Staff'})`,
+          null,
+          {
+            displayName: payload.displayName,
+            email: payload.email,
+            role: payload.role,
+            department: payload.department,
+            isDepartmentHead: isHead,
+            isActive: payload.isActive,
+            status: payload.status,
+            masterPermissions: perms,
+          },
+        );
+        notify('success', `Pre-authorized ${payload.email}. They can now sign in with Google.`);
+        await refreshAll();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, path);
+      }
+    },
+    [user, profile, writeAuditLog, notify, refreshAll],
+  );
+
+  const updateUserInvite = useCallback(
+    async (
+      inviteId: string,
+      patch: {
+        displayName: string;
+        department: Department;
+        isDepartmentHead: boolean;
+        masterPermissions: MasterPermissions;
+        isActive: boolean;
+        status: 'Pending Sign-In' | 'Accepted';
+      },
+    ) => {
+      const target = userInvites.find((inv) => inv.id === inviteId);
+      if (!target) return;
+      const path = `userInvites/${inviteId}`;
+      const isHead =
+        patch.department === 'Executive'
+          ? true
+          : patch.department === 'General'
+            ? false
+            : Boolean(patch.isDepartmentHead);
+      const resolvedRole = resolveRoleFromDepartment(patch.department, isHead);
+      const perms: MasterPermissions =
+        resolvedRole === 'admin'
+          ? { ...ALL_MASTER_PERMISSIONS }
+          : {
+              customers: Boolean(patch.masterPermissions.customers),
+              vendors: Boolean(patch.masterPermissions.vendors),
+              boms: Boolean(patch.masterPermissions.boms),
+              workCenters: Boolean(patch.masterPermissions.workCenters),
+              shifts: Boolean(patch.masterPermissions.shifts),
+              inventory: Boolean(patch.masterPermissions.inventory),
+              financeTerms: Boolean(patch.masterPermissions.financeTerms),
+            };
+      const updates = {
+        displayName: patch.displayName.trim().slice(0, 120),
+        role: resolvedRole,
+        department: patch.department,
+        isDepartmentHead: isHead,
+        masterPermissions: perms,
+        isActive: Boolean(patch.isActive),
+        status: patch.status,
+      };
+      try {
+        await updateDoc(doc(db, 'userInvites', inviteId), {
+          ...updates,
+          updatedAt: serverTimestamp(),
+        });
+        const label = `${updates.displayName} (${target.email})`;
+        await writeAuditLog(
+          'users',
+          inviteId,
+          label,
+          'PERMISSION_CHANGE',
+          `Updated invitation for ${label}: ${patch.department} (${isHead ? 'Dept. Head' : 'Staff'})`,
+          {
+            displayName: target.displayName,
+            role: target.role,
+            department: target.department,
+            isDepartmentHead: deriveIsDepartmentHead(target.role, target.isDepartmentHead),
+            isActive: target.isActive,
+            status: target.status,
+            masterPermissions: target.masterPermissions,
+          },
+          { ...updates },
+        );
+        notify('success', `Updated invitation for ${target.email}.`);
+        await refreshAll();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, path);
+      }
+    },
+    [userInvites, writeAuditLog, notify, refreshAll],
+  );
+
+  const deleteUserInvite = useCallback(
+    async (inviteId: string) => {
+      const target = userInvites.find((inv) => inv.id === inviteId);
+      const path = `userInvites/${inviteId}`;
+      try {
+        await deleteDoc(doc(db, 'userInvites', inviteId));
+        if (target) {
+          const label = `${target.displayName} (${target.email})`;
+          await writeAuditLog(
+            'users',
+            inviteId,
+            label,
+            'DELETE',
+            `Revoked invitation for ${label}`,
+            {
+              displayName: target.displayName,
+              email: target.email,
+              role: target.role,
+              status: target.status,
+            },
+            null,
+          );
+        }
+        notify('success', 'User invitation removed.');
+        await refreshAll();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, path);
+      }
+    },
+    [userInvites, writeAuditLog, notify, refreshAll],
+  );
+
+  const createLocalUser = useCallback(
+    async (input: {
+      displayName: string;
+      username?: string;
+      email: string;
+      password: string;
+      department: Exclude<Department, 'Executive'>;
+      isDepartmentHead: boolean;
+      isActive: boolean;
+      masterPermissions: MasterPermissions;
+    }) => {
+      if (!user) throw new Error('You must be signed in.');
+      const normalizedEmail = input.email.trim().toLowerCase();
+      if (!normalizedEmail || !normalizedEmail.includes('@')) {
+        throw new Error('Please enter a valid email address or username.');
+      }
+      if (!input.password || input.password.length < 6) {
+        throw new Error('Password must be at least 6 characters long.');
+      }
+
+      const isHead =
+        input.department === 'General' ? false : Boolean(input.isDepartmentHead);
+      const resolvedRole = resolveRoleFromDepartment(input.department, isHead);
+
+      const secondaryAuth = getSecondaryAuth();
+      let createdUid = '';
+      try {
+        const cred = await createUserWithEmailAndPassword(
+          secondaryAuth,
+          normalizedEmail,
+          input.password,
+        );
+        createdUid = cred.user.uid;
+        const cleanName = input.displayName.trim().slice(0, 120);
+        await updateProfile(cred.user, { displayName: cleanName });
+
+        const perms: MasterPermissions = {
+          customers: Boolean(input.masterPermissions.customers),
+          vendors: Boolean(input.masterPermissions.vendors),
+          boms: Boolean(input.masterPermissions.boms),
+          workCenters: Boolean(input.masterPermissions.workCenters),
+          shifts: Boolean(input.masterPermissions.shifts),
+          inventory: Boolean(input.masterPermissions.inventory),
+          financeTerms: Boolean(input.masterPermissions.financeTerms),
+        };
+
+        const profilePayload: Record<string, unknown> = {
+          uid: createdUid,
+          displayName: cleanName,
+          email: normalizedEmail.slice(0, 180),
+          role: resolvedRole,
+          department: input.department,
+          isDepartmentHead: isHead,
+          isActive: Boolean(input.isActive),
+          authProvider: 'password',
+          masterPermissions: perms,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (input.username && input.username.trim()) {
+          profilePayload.username = input.username.trim().toLowerCase().slice(0, 64);
+        }
+
+        await setDoc(doc(db, 'users', createdUid), profilePayload);
+        const label = input.username?.trim()
+          ? `${cleanName} (@${input.username.trim().toLowerCase()})`
+          : `${cleanName} (${normalizedEmail})`;
+        await writeAuditLog(
+          'users',
+          createdUid,
+          label,
+          'CREATE',
+          `Created local account ${label} in ${input.department} (${isHead ? 'Dept. Head' : 'Staff'})`,
+          null,
+          {
+            displayName: cleanName,
+            email: normalizedEmail,
+            ...(input.username?.trim() ? { username: input.username.trim().toLowerCase() } : {}),
+            role: resolvedRole,
+            department: input.department,
+            isDepartmentHead: isHead,
+            isActive: Boolean(input.isActive),
+            authProvider: 'password',
+            masterPermissions: perms,
+          },
+        );
+        notify('success', `Local user account created for ${cleanName}.`);
+        await refreshAll();
+      } catch (error) {
+        const message = mapAuthErrorMessage(error);
+        throw new Error(message);
+      } finally {
+        try {
+          await signOut(secondaryAuth);
+        } catch {
+          // Ignore cleanup sign-out errors on secondary instance
+        }
+      }
+    },
+    [user, writeAuditLog, notify, refreshAll],
+  );
+
+  const sendUserPasswordReset = useCallback(
+    async (email: string) => {
+      if (isLocalUsernameEmail(email)) {
+        notify(
+          'info',
+          'Username-only accounts do not have an email inbox. Reset passwords directly in Firebase Console → Authentication → Users.',
+        );
+        return;
+      }
+      try {
+        await sendPasswordResetEmail(auth, email.trim().toLowerCase());
+        notify('success', `Password reset email sent to ${email}.`);
+      } catch (error) {
+        notify('error', mapAuthErrorMessage(error));
+      }
+    },
+    [notify],
   );
 
   const toggleCompanyStatus = useCallback(
@@ -1110,11 +1710,13 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     companyRecordCounts,
     isModuleEnabled,
     usersList,
+    userInvites,
     auditLogs,
     toasts,
     dismissToast,
     notify,
     signInGoogle,
+    signInLocal,
     signOutUser,
     refreshAll,
     runSampleSeed,
@@ -1126,7 +1728,14 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     deleteRecord,
     approvePartyRecord,
     updateUserRole,
+    updateUserAccess,
     updateUserMasterPermission,
+    updateUserMasterPermissionsBatch,
+    createUserInvite,
+    updateUserInvite,
+    deleteUserInvite,
+    createLocalUser,
+    sendUserPasswordReset,
     toggleCompanyStatus,
     toggleCompanyModule,
     setDefaultCompany,

@@ -50,23 +50,33 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
     }
 
+    function isProvisionedLocalOrVerified() {
+      return isVerified() || (
+        isSignedIn() &&
+        userProfileExists() &&
+        userProfile().isActive == true &&
+        'authProvider' in userProfile() &&
+        userProfile().authProvider == 'password'
+      );
+    }
+
     function isActiveUser() {
       return isAdmin() || (
-        isVerified() &&
+        isProvisionedLocalOrVerified() &&
         userProfileExists() &&
         userProfile().isActive == true
       );
     }
 
     function hasRole(expectedRole) {
-      return isVerified() &&
+      return isProvisionedLocalOrVerified() &&
         userProfileExists() &&
         userProfile().isActive == true &&
         userProfile().role == expectedRole;
     }
 
     function hasMasterPermission(key) {
-      return isVerified() &&
+      return isProvisionedLocalOrVerified() &&
         userProfileExists() &&
         userProfile().isActive == true &&
         (
@@ -179,14 +189,39 @@ service cloud.firestore {
     // 3. Entity Validation Blueprints
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'department', 'isActive', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'department', 'isActive', 'masterPermissions', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'department', 'isDepartmentHead', 'isActive', 'authProvider', 'username', 'masterPermissions', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
         && isBoundedString(data.displayName, 1, 120)
         && isBoundedString(data.email, 3, 180)
         && isValidRole(data.role)
         && isValidDepartment(data.department)
+        && (!('isDepartmentHead' in data) || data.isDepartmentHead is bool)
         && data.isActive is bool
+        && (!('authProvider' in data) || data.authProvider in ['google', 'password'])
+        && (!('username' in data) || isBoundedString(data.username, 0, 64))
         && (!('masterPermissions' in data) || isValidMasterPermissions(data.masterPermissions))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function inviteDocId(email) {
+      return 'inv-' + email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function isValidUserInvite(data) {
+      return data.keys().hasAll(['email', 'displayName', 'role', 'department', 'masterPermissions', 'isActive', 'status', 'invitedBy', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'displayName', 'role', 'department', 'isDepartmentHead', 'masterPermissions', 'isActive', 'status', 'invitedBy', 'acceptedUid', 'ownerId', 'createdAt', 'updatedAt'])
+        && isBoundedString(data.email, 3, 180)
+        && isBoundedString(data.displayName, 1, 120)
+        && isValidRole(data.role)
+        && isValidDepartment(data.department)
+        && (!('isDepartmentHead' in data) || data.isDepartmentHead is bool)
+        && isValidMasterPermissions(data.masterPermissions)
+        && data.isActive is bool
+        && data.status in ['Pending Sign-In', 'Accepted']
+        && isBoundedString(data.invitedBy, 1, 120)
+        && (!('acceptedUid' in data) || isBoundedString(data.acceptedUid, 0, 128))
+        && isValidId(data.ownerId)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -535,7 +570,7 @@ service cloud.firestore {
 
     // 5. Users & RBAC Profiles (PII Isolated + Admin-controlled masterPermissions)
     match /users/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
       allow list: if isAdmin();
       allow create: if isSignedIn()
         && isVerified()
@@ -544,22 +579,73 @@ service cloud.firestore {
         && incoming().uid == userId
         && validCreateTimestamps(incoming())
         && (
-          (isBootstrappedAdmin() && userId == request.auth.uid && incoming().role == 'admin' && incoming().department == 'Executive' && incoming().isActive == true)
-          || (userId == request.auth.uid && incoming().role == 'viewer' && incoming().department == 'General' && incoming().isActive == true && (!('masterPermissions' in incoming()) || allMasterPermissionsFalse(incoming().masterPermissions)))
+          (isBootstrappedAdmin() && userId == request.auth.uid && incoming().role == 'admin' && incoming().department == 'Executive' && incoming().isActive == true && (!('authProvider' in incoming()) || incoming().authProvider == 'google'))
+          || (userId == request.auth.uid && incoming().role == 'viewer' && incoming().department == 'General' && incoming().isActive == true && (!('authProvider' in incoming()) || incoming().authProvider == 'google') && (!('masterPermissions' in incoming()) || allMasterPermissionsFalse(incoming().masterPermissions)))
+          || (
+            userId == request.auth.uid
+            && (!('authProvider' in incoming()) || incoming().authProvider == 'google')
+            && exists(/databases/$(database)/documents/userInvites/$(inviteDocId(request.auth.token.email)))
+            && get(/databases/$(database)/documents/userInvites/$(inviteDocId(request.auth.token.email))).data.email == request.auth.token.email.lower()
+            && get(/databases/$(database)/documents/userInvites/$(inviteDocId(request.auth.token.email))).data.status == 'Pending Sign-In'
+            && incoming().role == get(/databases/$(database)/documents/userInvites/$(inviteDocId(request.auth.token.email))).data.role
+            && incoming().department == get(/databases/$(database)/documents/userInvites/$(inviteDocId(request.auth.token.email))).data.department
+            && incoming().masterPermissions == get(/databases/$(database)/documents/userInvites/$(inviteDocId(request.auth.token.email))).data.masterPermissions
+            && incoming().isActive == get(/databases/$(database)/documents/userInvites/$(inviteDocId(request.auth.token.email))).data.isActive
+          )
           || isAdmin()
         );
       allow update: if isSignedIn()
-        && isVerified()
+        && isProvisionedLocalOrVerified()
         && isValidId(userId)
         && isValidUserProfile(incoming())
         && validUpdateTimestamp(incoming())
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'department', 'isActive', 'masterPermissions', 'updatedAt']))
-          || (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'department', 'isDepartmentHead', 'isActive', 'masterPermissions', 'updatedAt']))
+          || (request.auth.uid == userId && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
         );
       allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // 5a. Admin Pre-Authorized User Invitations (auto-claimed on first Google Sign-In)
+    match /userInvites/{inviteId} {
+      allow get: if isSignedIn()
+        && isValidId(inviteId)
+        && (
+          isAdmin()
+          || (isVerified() && inviteId == inviteDocId(request.auth.token.email))
+        );
+      allow list: if isAdmin();
+      allow create: if isSignedIn()
+        && isVerified()
+        && isValidId(inviteId)
+        && isValidUserInvite(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().email == incoming().email.lower()
+        && inviteId == inviteDocId(incoming().email)
+        && incoming().status == 'Pending Sign-In'
+        && validCreateTimestamps(incoming())
+        && isAdmin();
+      allow update: if isSignedIn()
+        && isVerified()
+        && isValidId(inviteId)
+        && isValidUserInvite(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && validUpdateTimestamp(incoming())
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'department', 'isDepartmentHead', 'masterPermissions', 'isActive', 'status', 'updatedAt']))
+          || (
+            inviteId == inviteDocId(request.auth.token.email)
+            && existing().status == 'Pending Sign-In'
+            && incoming().status == 'Accepted'
+            && incoming().acceptedUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedUid', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(inviteId);
     }
 
     // 5b. Immutable Master Data Audit Log
@@ -567,7 +653,7 @@ service cloud.firestore {
       allow get: if isValidId(logId) && (isAdmin() || hasAnyMasterPermission());
       allow list: if isAdmin() || hasAnyMasterPermission();
       allow create: if isSignedIn()
-        && isVerified()
+        && isProvisionedLocalOrVerified()
         && isValidId(logId)
         && isValidAuditLog(incoming())
         && incoming().actorUid == request.auth.uid
@@ -581,7 +667,7 @@ service cloud.firestore {
       allow get: if isActiveUser() && isValidId(customerId);
       allow list: if isActiveUser();
       allow create: if isSignedIn()
-        && isVerified()
+        && isProvisionedLocalOrVerified()
         && isValidId(customerId)
         && isValidCustomer(incoming())
         && incoming().ownerId == request.auth.uid
@@ -595,7 +681,7 @@ service cloud.firestore {
           )
         );
       allow update: if isSignedIn()
-        && isVerified()
+        && isProvisionedLocalOrVerified()
         && isValidId(customerId)
         && isValidCustomer(incoming())
         && incoming().ownerId == existing().ownerId
@@ -613,7 +699,7 @@ service cloud.firestore {
       allow get: if isActiveUser() && isValidId(vendorId);
       allow list: if isActiveUser();
       allow create: if isSignedIn()
-        && isVerified()
+        && isProvisionedLocalOrVerified()
         && isValidId(vendorId)
         && isValidVendor(incoming())
         && incoming().ownerId == request.auth.uid
@@ -627,7 +713,7 @@ service cloud.firestore {
           )
         );
       allow update: if isSignedIn()
-        && isVerified()
+        && isProvisionedLocalOrVerified()
         && isValidId(vendorId)
         && isValidVendor(incoming())
         && incoming().ownerId == existing().ownerId
@@ -645,7 +731,7 @@ service cloud.firestore {
       allow get: if isActiveUser() && isValidId(priceId);
       allow list: if isActiveUser();
       allow create: if isSignedIn()
-        && isVerified()
+        && isProvisionedLocalOrVerified()
         && isValidId(priceId)
         && isValidMaterialPrice(incoming())
         && incoming().ownerId == request.auth.uid
@@ -653,7 +739,7 @@ service cloud.firestore {
         && (isAdmin() || hasMasterPermission('vendors'))
         && exists(/databases/$(database)/documents/vendors/$(incoming().vendorId));
       allow update: if isSignedIn()
-        && isVerified()
+        && isProvisionedLocalOrVerified()
         && isValidId(priceId)
         && isValidMaterialPrice(incoming())
         && incoming().ownerId == existing().ownerId
@@ -669,14 +755,14 @@ service cloud.firestore {
       allow get: if isActiveUser() && isValidId(bomId);
       allow list: if isActiveUser();
       allow create: if isSignedIn()
-        && isVerified()
+        && isProvisionedLocalOrVerified()
         && isValidId(bomId)
         && isValidBOM(incoming())
         && incoming().ownerId == request.auth.uid
         && validCreateTimestamps(incoming())
         && (isAdmin() || hasMasterPermission('boms'));
       allow update: if isSignedIn()
-        && isVerified()
+        && isProvisionedLocalOrVerified()
         && isValidId(bomId)
         && isValidBOM(incoming())
         && incoming().ownerId == existing().ownerId
@@ -692,14 +778,14 @@ service cloud.firestore {
       allow get: if isActiveUser() && isValidId(centerId);
       allow list: if isActiveUser();
       allow create: if isSignedIn()
-        && isVerified()
+        && isProvisionedLocalOrVerified()
         && isValidId(centerId)
         && isValidWorkCenter(incoming())
         && incoming().ownerId == request.auth.uid
         && validCreateTimestamps(incoming())
         && (isAdmin() || hasMasterPermission('workCenters'));
       allow update: if isSignedIn()
-        && isVerified()
+        && isProvisionedLocalOrVerified()
         && isValidId(centerId)
         && isValidWorkCenter(incoming())
         && incoming().ownerId == existing().ownerId
@@ -715,14 +801,14 @@ service cloud.firestore {
       allow get: if isActiveUser() && isValidId(shiftId);
       allow list: if isActiveUser();
       allow create: if isSignedIn()
-        && isVerified()
+        && isProvisionedLocalOrVerified()
         && isValidId(shiftId)
         && isValidShift(incoming())
         && incoming().ownerId == request.auth.uid
         && validCreateTimestamps(incoming())
         && (isAdmin() || hasMasterPermission('shifts'));
       allow update: if isSignedIn()
-        && isVerified()
+        && isProvisionedLocalOrVerified()
         && isValidId(shiftId)
         && isValidShift(incoming())
         && incoming().ownerId == existing().ownerId
@@ -738,14 +824,14 @@ service cloud.firestore {
       allow get: if isActiveUser() && isValidId(itemId);
       allow list: if isActiveUser();
       allow create: if isSignedIn()
-        && isVerified()
+        && isProvisionedLocalOrVerified()
         && isValidId(itemId)
         && isValidInventory(incoming())
         && incoming().ownerId == request.auth.uid
         && validCreateTimestamps(incoming())
         && (isAdmin() || hasMasterPermission('inventory'));
       allow update: if isSignedIn()
-        && isVerified()
+        && isProvisionedLocalOrVerified()
         && isValidId(itemId)
         && isValidInventory(incoming())
         && incoming().ownerId == existing().ownerId
@@ -764,14 +850,14 @@ service cloud.firestore {
       allow get: if isActiveUser() && isValidId(termId);
       allow list: if isActiveUser();
       allow create: if isSignedIn()
-        && isVerified()
+        && isProvisionedLocalOrVerified()
         && isValidId(termId)
         && isValidFinanceTerm(incoming())
         && incoming().ownerId == request.auth.uid
         && validCreateTimestamps(incoming())
         && (isAdmin() || hasMasterPermission('financeTerms'));
       allow update: if isSignedIn()
-        && isVerified()
+        && isProvisionedLocalOrVerified()
         && isValidId(termId)
         && isValidFinanceTerm(incoming())
         && incoming().ownerId == existing().ownerId
@@ -787,7 +873,7 @@ service cloud.firestore {
       allow get: if isActiveUser() && isValidId(soId);
       allow list: if isActiveUser();
       allow create: if isSignedIn()
-        && isVerified()
+        && isProvisionedLocalOrVerified()
         && isValidId(soId)
         && isValidSalesOrder(incoming())
         && incoming().ownerId == request.auth.uid
@@ -795,7 +881,7 @@ service cloud.firestore {
         && (isAdmin() || hasRole('sales_head'))
         && exists(/databases/$(database)/documents/customers/$(incoming().customerId));
       allow update: if isSignedIn()
-        && isVerified()
+        && isProvisionedLocalOrVerified()
         && isValidId(soId)
         && isValidSalesOrder(incoming())
         && incoming().ownerId == existing().ownerId
@@ -824,14 +910,14 @@ service cloud.firestore {
       allow get: if isActiveUser() && isValidId(woId);
       allow list: if isActiveUser();
       allow create: if isSignedIn()
-        && isVerified()
+        && isProvisionedLocalOrVerified()
         && isValidId(woId)
         && isValidWorkOrder(incoming())
         && incoming().ownerId == request.auth.uid
         && validCreateTimestamps(incoming())
         && (isAdmin() || hasRole('planning_head'));
       allow update: if isSignedIn()
-        && isVerified()
+        && isProvisionedLocalOrVerified()
         && isValidId(woId)
         && isValidWorkOrder(incoming())
         && incoming().ownerId == existing().ownerId
@@ -857,7 +943,7 @@ service cloud.firestore {
       allow get: if isActiveUser() && isValidId(poId);
       allow list: if isActiveUser();
       allow create: if isSignedIn()
-        && isVerified()
+        && isProvisionedLocalOrVerified()
         && isValidId(poId)
         && isValidPurchaseOrder(incoming())
         && incoming().ownerId == request.auth.uid
@@ -865,7 +951,7 @@ service cloud.firestore {
         && (isAdmin() || hasRole('purchasing_head'))
         && exists(/databases/$(database)/documents/vendors/$(incoming().vendorId));
       allow update: if isSignedIn()
-        && isVerified()
+        && isProvisionedLocalOrVerified()
         && isValidId(poId)
         && isValidPurchaseOrder(incoming())
         && incoming().ownerId == existing().ownerId
@@ -891,7 +977,7 @@ service cloud.firestore {
       allow get: if isActiveUser() && isValidId(shipmentId);
       allow list: if isActiveUser();
       allow create: if isSignedIn()
-        && isVerified()
+        && isProvisionedLocalOrVerified()
         && isValidId(shipmentId)
         && isValidShipment(incoming())
         && incoming().ownerId == request.auth.uid
@@ -899,7 +985,7 @@ service cloud.firestore {
         && (isAdmin() || hasRole('logistics_head'))
         && exists(/databases/$(database)/documents/salesOrders/$(incoming().salesOrderId));
       allow update: if isSignedIn()
-        && isVerified()
+        && isProvisionedLocalOrVerified()
         && isValidId(shipmentId)
         && isValidShipment(incoming())
         && incoming().ownerId == existing().ownerId
@@ -923,7 +1009,7 @@ service cloud.firestore {
       allow get: if isActiveUser() && isValidId(invoiceId);
       allow list: if isActiveUser();
       allow create: if isSignedIn()
-        && isVerified()
+        && isProvisionedLocalOrVerified()
         && isValidId(invoiceId)
         && isValidInvoice(incoming())
         && incoming().ownerId == request.auth.uid
@@ -931,7 +1017,7 @@ service cloud.firestore {
         && (isAdmin() || hasRole('finance_head'))
         && exists(/databases/$(database)/documents/salesOrders/$(incoming().salesOrderId));
       allow update: if isSignedIn()
-        && isVerified()
+        && isProvisionedLocalOrVerified()
         && isValidId(invoiceId)
         && isValidInvoice(incoming())
         && incoming().ownerId == existing().ownerId
