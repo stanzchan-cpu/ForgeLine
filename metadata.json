@@ -1,0 +1,6 @@
+{
+  "name": "ForgeLine ERP",
+  "description": "Full-suite manufacturing ERP system for CNC Machining, Sheet Metal Fabrication, Automation, and Machine Assembly covering Order-to-Cash with department-scoped RBAC.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

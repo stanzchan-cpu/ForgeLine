@@ -1,0 +1,473 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account, RBAC role, and granular per-user master data permissions.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 180 },
+        "role": {
+          "type": "string",
+          "enum": [
+            "admin",
+            "sales_head",
+            "planning_head",
+            "purchasing_head",
+            "production_head",
+            "logistics_head",
+            "engineering_head",
+            "finance_head",
+            "viewer"
+          ]
+        },
+        "department": {
+          "type": "string",
+          "enum": [
+            "Executive",
+            "Sales",
+            "Planning",
+            "Purchasing",
+            "Production",
+            "Logistics",
+            "Engineering",
+            "Finance",
+            "General"
+          ]
+        },
+        "isActive": { "type": "boolean" },
+        "masterPermissions": {
+          "type": "object",
+          "description": "Per-user toggle flags granting create/edit/delete access to each static master registry."
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "role", "department", "isActive", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable before-and-after audit entry for master data edits, approvals, and permission changes.",
+      "type": "object",
+      "properties": {
+        "entityType": {
+          "type": "string",
+          "enum": ["customers", "vendors", "boms", "workCenters", "shifts", "inventory", "financeTerms", "materialPrices", "users", "companies"]
+        },
+        "recordId": { "type": "string", "maxLength": 128 },
+        "recordLabel": { "type": "string", "maxLength": 180 },
+        "action": {
+          "type": "string",
+          "enum": ["CREATE", "UPDATE", "DELETE", "APPROVE", "REJECT", "PERMISSION_CHANGE"]
+        },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "actorRole": { "type": "string", "maxLength": 40 },
+        "summary": { "type": "string", "maxLength": 300 },
+        "changedFields": { "type": "array" },
+        "beforeData": { "type": "object" },
+        "afterData": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["entityType", "recordId", "recordLabel", "action", "actorUid", "actorName", "actorRole", "summary", "changedFields", "beforeData", "afterData", "createdAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Sales department customer master data with approval workflow.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 32 },
+        "companyName": { "type": "string", "maxLength": 140 },
+        "contactPerson": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 180 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "city": { "type": "string", "maxLength": 80 },
+        "paymentTerms": { "type": "string", "maxLength": 40 },
+        "creditLimit": { "type": "number" },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "SGD", "MYR", "JPY"] },
+        "divisionFocus": {
+          "type": "string",
+          "enum": ["CNC Machining", "Sheet Metal Fabrication", "Automation", "Machine Assembler"]
+        },
+        "status": { "type": "string", "enum": ["Active", "Hold", "Inactive"] },
+        "approvalStatus": { "type": "string", "enum": ["Pending Approval", "Approved", "Rejected"] },
+        "approvedBy": { "type": "string", "maxLength": 120 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "companyName", "contactPerson", "email", "phone", "city", "paymentTerms", "creditLimit", "currency", "divisionFocus", "status", "ownerId", "createdAt", "updatedAt"]
+    },
+    "Vendor": {
+      "title": "Vendor",
+      "description": "Purchasing department supplier master data with approval workflow.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 32 },
+        "companyName": { "type": "string", "maxLength": 140 },
+        "category": { "type": "string", "maxLength": 60 },
+        "contactPerson": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 180 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "paymentTerms": { "type": "string", "maxLength": 40 },
+        "leadTimeDays": { "type": "number" },
+        "rating": { "type": "number" },
+        "status": { "type": "string", "enum": ["Approved", "Conditional", "Blocked"] },
+        "approvalStatus": { "type": "string", "enum": ["Pending Approval", "Approved", "Rejected"] },
+        "approvedBy": { "type": "string", "maxLength": 120 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "companyName", "category", "contactPerson", "email", "phone", "paymentTerms", "leadTimeDays", "rating", "status", "ownerId", "createdAt", "updatedAt"]
+    },
+    "MaterialPrice": {
+      "title": "MaterialPrice",
+      "description": "Purchasing raw material sourcing quotes and supplier unit prices synced to inventory and POs.",
+      "type": "object",
+      "properties": {
+        "materialCode": { "type": "string", "maxLength": 40 },
+        "materialName": { "type": "string", "maxLength": 160 },
+        "category": { "type": "string", "enum": ["Raw Material", "Purchased Component", "Fastener", "Subcontract Service"] },
+        "uom": { "type": "string", "maxLength": 16 },
+        "vendorId": { "type": "string", "maxLength": 128 },
+        "vendorName": { "type": "string", "maxLength": 140 },
+        "quoteRef": { "type": "string", "maxLength": 48 },
+        "unitPrice": { "type": "number" },
+        "previousPrice": { "type": "number" },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "SGD", "MYR", "JPY"] },
+        "moq": { "type": "number" },
+        "leadTimeDays": { "type": "number" },
+        "validUntil": { "type": "string", "maxLength": 32 },
+        "isPreferred": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["RFQ Open", "Quoted", "Awarded", "Expired"] },
+        "notes": { "type": "string", "maxLength": 240 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["materialCode", "materialName", "category", "uom", "vendorId", "vendorName", "quoteRef", "unitPrice", "previousPrice", "currency", "moq", "leadTimeDays", "validUntil", "isPreferred", "status", "notes", "ownerId", "createdAt", "updatedAt"]
+    },
+    "BOMItem": {
+      "title": "BOMItem",
+      "description": "Engineering part master, multi-level bill of materials tree node, and structured routing operations.",
+      "type": "object",
+      "properties": {
+        "itemCode": { "type": "string", "maxLength": 40 },
+        "partName": { "type": "string", "maxLength": 160 },
+        "itemType": {
+          "type": "string",
+          "enum": ["Finished Machine", "Sub-Assembly", "Fabricated Part", "Purchased Component", "Raw Material"]
+        },
+        "division": {
+          "type": "string",
+          "enum": ["CNC Machining", "Sheet Metal Fabrication", "Automation", "Machine Assembler"]
+        },
+        "material": { "type": "string", "maxLength": 100 },
+        "revision": { "type": "string", "maxLength": 16 },
+        "drawingRef": { "type": "string", "maxLength": 60 },
+        "routingSteps": { "type": "string", "maxLength": 240 },
+        "components": {
+          "type": "array",
+          "description": "Child BOM items and purchased components forming multi-level assembly structures (max 50 lines)."
+        },
+        "routingOperations": {
+          "type": "array",
+          "description": "Sequential manufacturing/assembly operations with work center, setup hours, run hours per unit, and QC gate (max 30 ops)."
+        },
+        "unitCost": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "leadTimeDays": { "type": "number" },
+        "componentsCount": { "type": "number" },
+        "status": { "type": "string", "enum": ["Draft", "Released", "Obsolete"] },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["itemCode", "partName", "division", "material", "revision", "drawingRef", "routingSteps", "unitCost", "sellingPrice", "leadTimeDays", "componentsCount", "status", "ownerId", "createdAt", "updatedAt"]
+    },
+    "WorkCenter": {
+      "title": "WorkCenter",
+      "description": "Planning department machine center and routing capacity.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 32 },
+        "name": { "type": "string", "maxLength": 120 },
+        "division": {
+          "type": "string",
+          "enum": ["CNC Machining", "Sheet Metal Fabrication", "Automation", "Machine Assembler"]
+        },
+        "machineType": { "type": "string", "maxLength": 80 },
+        "hourlyRate": { "type": "number" },
+        "dailyCapacityHrs": { "type": "number" },
+        "status": { "type": "string", "enum": ["Operational", "Maintenance", "Offline"] },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "division", "machineType", "hourlyRate", "dailyCapacityHrs", "status", "ownerId", "createdAt", "updatedAt"]
+    },
+    "Shift": {
+      "title": "Shift",
+      "description": "Production shift schedule and crew capacity master.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 32 },
+        "name": { "type": "string", "maxLength": 100 },
+        "division": {
+          "type": "string",
+          "enum": ["CNC Machining", "Sheet Metal Fabrication", "Automation", "Machine Assembler"]
+        },
+        "supervisor": { "type": "string", "maxLength": 100 },
+        "startTime": { "type": "string", "maxLength": 16 },
+        "endTime": { "type": "string", "maxLength": 16 },
+        "targetOee": { "type": "number" },
+        "headcount": { "type": "number" },
+        "status": { "type": "string", "enum": ["Active", "Standby"] },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "division", "supervisor", "startTime", "endTime", "targetOee", "headcount", "status", "ownerId", "createdAt", "updatedAt"]
+    },
+    "InventoryItem": {
+      "title": "InventoryItem",
+      "description": "Logistics and warehouse stock master data.",
+      "type": "object",
+      "properties": {
+        "sku": { "type": "string", "maxLength": 40 },
+        "itemName": { "type": "string", "maxLength": 140 },
+        "category": { "type": "string", "enum": ["Raw Material", "Component", "Fastener", "Sub-Assembly", "Finished Good"] },
+        "warehouseBin": { "type": "string", "maxLength": 40 },
+        "division": {
+          "type": "string",
+          "enum": ["CNC Machining", "Sheet Metal Fabrication", "Automation", "Machine Assembler"]
+        },
+        "onHandQty": { "type": "number" },
+        "reservedQty": { "type": "number" },
+        "reorderPoint": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "uom": { "type": "string", "maxLength": 16 },
+        "status": { "type": "string", "enum": ["In Stock", "Low Stock", "Out of Stock"] },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sku", "itemName", "category", "warehouseBin", "division", "onHandQty", "reservedQty", "reorderPoint", "unitCost", "uom", "status", "ownerId", "createdAt", "updatedAt"]
+    },
+    "FinanceTerm": {
+      "title": "FinanceTerm",
+      "description": "Finance payment terms, tax codes, and cost center master data.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 32 },
+        "name": { "type": "string", "maxLength": 120 },
+        "termType": { "type": "string", "enum": ["Payment Term", "Tax Code", "Cost Center"] },
+        "netDays": { "type": "number" },
+        "ratePct": { "type": "number" },
+        "glAccount": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["Active", "Archived"] },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "termType", "netDays", "ratePct", "glAccount", "status", "ownerId", "createdAt", "updatedAt"]
+    },
+    "SalesOrder": {
+      "title": "SalesOrder",
+      "description": "Customer quotation and confirmed sales order driving Order-to-Cash.",
+      "type": "object",
+      "properties": {
+        "orderNumber": { "type": "string", "maxLength": 40 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 140 },
+        "itemCode": { "type": "string", "maxLength": 40 },
+        "partName": { "type": "string", "maxLength": 160 },
+        "division": {
+          "type": "string",
+          "enum": ["CNC Machining", "Sheet Metal Fabrication", "Automation", "Machine Assembler"]
+        },
+        "quantity": { "type": "number" },
+        "unitPrice": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "deliveryDate": { "type": "string", "maxLength": 32 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "status": {
+          "type": "string",
+          "enum": ["Quote", "Confirmed", "Planned", "In Production", "Ready to Ship", "Shipped", "Invoiced", "Paid", "Cancelled"]
+        },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderNumber", "customerId", "customerName", "itemCode", "partName", "division", "quantity", "unitPrice", "totalAmount", "deliveryDate", "notes", "status", "ownerId", "createdAt", "updatedAt"]
+    },
+    "WorkOrder": {
+      "title": "WorkOrder",
+      "description": "Planned and executing shop floor production work order.",
+      "type": "object",
+      "properties": {
+        "woNumber": { "type": "string", "maxLength": 40 },
+        "salesOrderId": { "type": "string", "maxLength": 128 },
+        "salesOrderNumber": { "type": "string", "maxLength": 40 },
+        "customerName": { "type": "string", "maxLength": 140 },
+        "itemCode": { "type": "string", "maxLength": 40 },
+        "partName": { "type": "string", "maxLength": 160 },
+        "division": {
+          "type": "string",
+          "enum": ["CNC Machining", "Sheet Metal Fabrication", "Automation", "Machine Assembler"]
+        },
+        "workCenter": { "type": "string", "maxLength": 100 },
+        "quantity": { "type": "number" },
+        "completedQty": { "type": "number" },
+        "scrapQty": { "type": "number" },
+        "dueDate": { "type": "string", "maxLength": 32 },
+        "priority": { "type": "string", "enum": ["Standard", "High", "Urgent"] },
+        "materialReady": { "type": "boolean" },
+        "assignedLead": { "type": "string", "maxLength": 100 },
+        "status": {
+          "type": "string",
+          "enum": ["Draft", "Released", "In Production", "QA Inspection", "Completed", "On Hold"]
+        },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["woNumber", "salesOrderId", "salesOrderNumber", "customerName", "itemCode", "partName", "division", "workCenter", "quantity", "completedQty", "scrapQty", "dueDate", "priority", "materialReady", "assignedLead", "status", "ownerId", "createdAt", "updatedAt"]
+    },
+    "PurchaseOrder": {
+      "title": "PurchaseOrder",
+      "description": "Material or subcontract purchase order issued to approved vendor.",
+      "type": "object",
+      "properties": {
+        "poNumber": { "type": "string", "maxLength": 40 },
+        "vendorId": { "type": "string", "maxLength": 128 },
+        "vendorName": { "type": "string", "maxLength": 140 },
+        "linkedWoId": { "type": "string", "maxLength": 128 },
+        "linkedWoNumber": { "type": "string", "maxLength": 40 },
+        "materialDesc": { "type": "string", "maxLength": 180 },
+        "quantity": { "type": "number" },
+        "unitPrice": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "expectedDate": { "type": "string", "maxLength": 32 },
+        "status": {
+          "type": "string",
+          "enum": ["Draft", "Issued", "Partially Received", "Received", "Closed"]
+        },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["poNumber", "vendorId", "vendorName", "linkedWoId", "linkedWoNumber", "materialDesc", "quantity", "unitPrice", "totalAmount", "expectedDate", "status", "ownerId", "createdAt", "updatedAt"]
+    },
+    "Shipment": {
+      "title": "Shipment",
+      "description": "Warehouse pick, pack, and dispatch delivery order.",
+      "type": "object",
+      "properties": {
+        "doNumber": { "type": "string", "maxLength": 40 },
+        "salesOrderId": { "type": "string", "maxLength": 128 },
+        "salesOrderNumber": { "type": "string", "maxLength": 40 },
+        "customerName": { "type": "string", "maxLength": 140 },
+        "itemCode": { "type": "string", "maxLength": 40 },
+        "partName": { "type": "string", "maxLength": 160 },
+        "division": {
+          "type": "string",
+          "enum": ["CNC Machining", "Sheet Metal Fabrication", "Automation", "Machine Assembler"]
+        },
+        "quantity": { "type": "number" },
+        "carrier": { "type": "string", "maxLength": 80 },
+        "trackingRef": { "type": "string", "maxLength": 80 },
+        "shipDate": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["Pending Pick", "Packed", "Dispatched", "Delivered"] },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["doNumber", "salesOrderId", "salesOrderNumber", "customerName", "itemCode", "partName", "division", "quantity", "carrier", "trackingRef", "shipDate", "status", "ownerId", "createdAt", "updatedAt"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Accounts receivable invoice and cash collection record.",
+      "type": "object",
+      "properties": {
+        "invoiceNumber": { "type": "string", "maxLength": 40 },
+        "salesOrderId": { "type": "string", "maxLength": 128 },
+        "salesOrderNumber": { "type": "string", "maxLength": 40 },
+        "shipmentId": { "type": "string", "maxLength": 128 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 140 },
+        "division": {
+          "type": "string",
+          "enum": ["CNC Machining", "Sheet Metal Fabrication", "Automation", "Machine Assembler"]
+        },
+        "invoiceDate": { "type": "string", "maxLength": 32 },
+        "dueDate": { "type": "string", "maxLength": 32 },
+        "subtotal": { "type": "number" },
+        "taxAmount": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["Draft", "Issued", "Partial", "Paid", "Overdue"] },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["invoiceNumber", "salesOrderId", "salesOrderNumber", "shipmentId", "customerId", "customerName", "division", "invoiceDate", "dueDate", "subtotal", "taxAmount", "totalAmount", "paidAmount", "status", "ownerId", "createdAt", "updatedAt"]
+    },
+    "MetaFlag": {
+      "title": "MetaFlag",
+      "description": "Internal metadata sentinel flag such as initial sample data seeding.",
+      "type": "object",
+      "properties": {
+        "seeded": { "type": "boolean" },
+        "seededBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["seeded", "seededBy", "updatedAt"]
+    },
+    "Company": {
+      "title": "Company",
+      "description": "Legal entity / company configuration with enable/disable status and per-module feature toggles.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 24 },
+        "name": { "type": "string", "maxLength": 140 },
+        "registrationNo": { "type": "string", "maxLength": 60 },
+        "country": { "type": "string", "maxLength": 80 },
+        "city": { "type": "string", "maxLength": 80 },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "SGD", "MYR", "JPY"] },
+        "fiscalYearStart": { "type": "string", "maxLength": 24 },
+        "contactEmail": { "type": "string", "maxLength": 180 },
+        "contactPhone": { "type": "string", "maxLength": 40 },
+        "divisions": { "type": "array", "description": "Active manufacturing divisions for this company (max 4)." },
+        "enabledModules": { "type": "object", "description": "Per-module feature toggles (sales, engineering, planning, purchasing, production, logistics, finance)." },
+        "status": { "type": "string", "enum": ["Enabled", "Disabled"] },
+        "isDefault": { "type": "boolean" },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "registrationNo", "country", "city", "currency", "fiscalYearStart", "contactEmail", "contactPhone", "divisions", "enabledModules", "status", "isDefault", "ownerId", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "User accounts, roles, and per-user master data permission flags." },
+    "/auditLogs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Immutable before/after audit log entries for master data and permission changes." },
+    "/customers/{customerId}": { "schema": { "$ref": "#/entities/Customer" }, "description": "Sales customer master data." },
+    "/vendors/{vendorId}": { "schema": { "$ref": "#/entities/Vendor" }, "description": "Purchasing vendor master data." },
+    "/materialPrices/{priceId}": { "schema": { "$ref": "#/entities/MaterialPrice" }, "description": "Raw material supplier sourcing quotes and awarded purchase prices." },
+    "/boms/{bomId}": { "schema": { "$ref": "#/entities/BOMItem" }, "description": "Engineering items and BOMs." },
+    "/workCenters/{centerId}": { "schema": { "$ref": "#/entities/WorkCenter" }, "description": "Planning work centers and machine capacity." },
+    "/shifts/{shiftId}": { "schema": { "$ref": "#/entities/Shift" }, "description": "Production shifts and OEE targets." },
+    "/inventory/{itemId}": { "schema": { "$ref": "#/entities/InventoryItem" }, "description": "Warehouse inventory stock and bin locations." },
+    "/financeTerms/{termId}": { "schema": { "$ref": "#/entities/FinanceTerm" }, "description": "Finance payment terms, tax codes, and cost centers." },
+    "/salesOrders/{soId}": { "schema": { "$ref": "#/entities/SalesOrder" }, "description": "Order-to-Cash quotations and sales orders." },
+    "/workOrders/{woId}": { "schema": { "$ref": "#/entities/WorkOrder" }, "description": "Planned and active shop floor work orders." },
+    "/purchaseOrders/{poId}": { "schema": { "$ref": "#/entities/PurchaseOrder" }, "description": "Material and subcontract purchase orders." },
+    "/shipments/{shipmentId}": { "schema": { "$ref": "#/entities/Shipment" }, "description": "Outbound delivery orders and tracking." },
+    "/invoices/{invoiceId}": { "schema": { "$ref": "#/entities/Invoice" }, "description": "AR invoices and cash receipts." },
+    "/companies/{companyId}": { "schema": { "$ref": "#/entities/Company" }, "description": "Multi-company legal entities with enable/disable status and per-module feature switches." },
+    "/meta/{metaId}": { "schema": { "$ref": "#/entities/MetaFlag" }, "description": "One-time operational sentinel flags." }
+  }
+}
