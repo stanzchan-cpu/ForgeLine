@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Plus, Pencil, Trash2, DollarSign, FileText, History, Download } from 'lucide-react';
 import { generateDocId, useErp } from '../context/ErpContext';
 import { downloadCsv } from '../utils/exportCsv';
@@ -41,7 +41,13 @@ export function FinanceModule() {
   const canBill = canManage('finance_head');
   const canEditTerms = canManageMaster('financeTerms');
   const [historyTarget, setHistoryTarget] = useState<FinanceTerm | null>(null);
-  const [tab, setTab] = useState<'invoices' | 'terms'>('invoices');
+  const [tab, setTab] = useState<'invoices' | 'terms'>(() =>
+    canBill ? 'invoices' : 'terms',
+  );
+  useEffect(() => {
+    if (tab === 'invoices' && !canBill && canEditTerms) setTab('terms');
+    else if (tab === 'terms' && !canEditTerms && canBill) setTab('invoices');
+  }, [tab, canBill, canEditTerms]);
   const [saving, setSaving] = useState(false);
 
   // Invoice Modal
@@ -297,13 +303,6 @@ export function FinanceModule() {
         </div>
       </div>
 
-      {tab === 'invoices' && !canBill && (
-        <ReadOnlyNotice department="Finance Invoicing" ownerLabel="Finance Dept Head" />
-      )}
-      {tab === 'terms' && !canEditTerms && (
-        <ReadOnlyNotice department="Terms, Tax & Cost Centers" ownerLabel="Terms & Tax Codes" />
-      )}
-
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <KpiBlock label="Total Invoiced" value={formatCurrency(summary.totalBilled)} meta={`${invoices.length} AR invoices`} />
         <KpiBlock label="Cash Collected" value={formatCurrency(summary.totalCollected)} meta="Settled receipts" tone="positive" />
@@ -344,8 +343,12 @@ export function FinanceModule() {
 
       <ModuleTabs
         tabs={[
-          { key: 'invoices', label: 'AR Invoices & Receipts', count: invoices.length },
-          { key: 'terms', label: 'Terms, Tax & Cost Centers', count: financeTerms.length },
+          ...(canBill
+            ? [{ key: 'invoices', label: 'AR Invoices & Receipts', count: invoices.length }]
+            : []),
+          ...(canEditTerms
+            ? [{ key: 'terms', label: 'Terms, Tax & Cost Centers', count: financeTerms.length }]
+            : []),
         ]}
         active={tab}
         onChange={(k) => setTab(k as 'invoices' | 'terms')}

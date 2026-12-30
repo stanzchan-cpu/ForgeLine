@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Plus,
   Pencil,
@@ -16,16 +16,22 @@ import {
   Copy,
   CheckCircle2,
   ClipboardList,
+  Upload,
 } from 'lucide-react';
 import { generateDocId, useErp } from '../context/ErpContext';
 import { downloadCsv } from '../utils/exportCsv';
 import { buildPoMailtoUrl, generatePurchaseOrderPdf } from '../utils/poPdf';
 import {
   formatApprovalLimitSummary,
+  getBuyItemCategory,
+  getPoLines,
+  getPrLines,
   isBuyItemType,
+  summarizePoDescription,
   type CompanyCurrency,
   type MaterialPriceQuote,
   type PurchaseOrder,
+  type PurchaseOrderLine,
   type PurchaseOrderStatus,
   type PurchaseRequisition,
   type Vendor,
@@ -33,6 +39,7 @@ import {
 import { formatUserFriendlyError } from '../firebase/errors';
 import { inferItemType } from '../utils/bomTree';
 import { MaterialSourcingTab } from './MaterialSourcingTab';
+import { DataImportModal } from './DataImportPanel';
 import {
   findEngineeringItemByCode,
   MaterialCodeLookupField,
@@ -95,13 +102,34 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
     isApprover,
   );
   const [historyTarget, setHistoryTarget] = useState<Vendor | null>(null);
-  const [tab, setTab] = useState<'pos' | 'prs' | 'sourcing' | 'vendors'>('pos');
+  const [importOpen, setImportOpen] = useState(false);
+  const [tab, setTab] = useState<'pos' | 'prs' | 'sourcing' | 'vendors'>(() =>
+    canPo ? 'pos' : 'vendors',
+  );
+  useEffect(() => {
+    if ((tab === 'pos' || tab === 'prs') && !canPo && canEditVendors) {
+      setTab('vendors');
+    } else if ((tab === 'sourcing' || tab === 'vendors') && !canEditVendors && canPo) {
+      setTab('pos');
+    }
+  }, [tab, canPo, canEditVendors]);
   const [openQuoteSignal, setOpenQuoteSignal] = useState(0);
   const [search, setSearch] = useState('');
   const [saving, setSaving] = useState(false);
 
   // PO Modal
   const [poModalOpen, setPoModalOpen] = useState(false);
+  const makeBlankPoLine = (lineNo: number): PurchaseOrderLine => ({
+    id: generateDocId('pol'),
+    lineNo,
+    itemCode: '',
+    materialDesc: '',
+    uom: 'PCS',
+    quantity: 1,
+    unitPrice: 0,
+    lineTotal: 0,
+  });
+
   const [editingPo, setEditingPo] = useState<PurchaseOrder | null>(null);
   const [convertingPr, setConvertingPr] = useState<PurchaseRequisition | null>(null);
   const [poForm, setPoForm] = useState({
@@ -110,14 +138,11 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
     linkedWoId: '',
     linkedPrId: '',
     linkedPrNumber: '',
-    itemCode: '',
-    materialDesc: '',
-    quantity: 10,
-    unitPrice: 50,
     currency: defaultCurrency as CompanyCurrency,
     expectedDate: '2027-01-18',
     notes: '',
     status: 'Draft' as PurchaseOrderStatus,
+    lines: [makeBlankPoLine(1)] as PurchaseOrderLine[],
   });
 
   // PO Reject Modal
@@ -151,21 +176,82 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
     const q = search.trim().toLowerCase();
     return purchaseOrders.filter((p) => {
       if (!q) return true;
+      const lines = getPoLines(p);
       return (
         p.poNumber.toLowerCase().includes(q) ||
         p.vendorName.toLowerCase().includes(q) ||
         (p.itemCode || '').toLowerCase().includes(q) ||
         p.materialDesc.toLowerCase().includes(q) ||
-        p.linkedWoNumber.toLowerCase().includes(q)
+        p.linkedWoNumber.toLowerCase().includes(q) ||
+        (p.linkedPrNumber || '').toLowerCase().includes(q) ||
+        lines.some(
+          (l) =>
+            l.itemCode.toLowerCase().includes(q) ||
+            l.materialDesc.toLowerCase().includes(q) ||
+            (l.notes || '').toLowerCase().includes(q),
+        )
       );
     });
   }, [purchaseOrders, search]);
 
-  const matchedPoBom = useMemo(
-    () => findEngineeringItemByCode(poForm.itemCode, boms),
-    [poForm.itemCode, boms],
+  const allPoLinesValid = useMemo(
+    () =>
+      poForm.lines.length > 0 &&
+      poForm.lines.every((l) => Boolean(findEngineeringItemByCode(l.itemCode, boms))),
+    [poForm.lines, boms],
   );
-  const isPoBuyItem = Boolean(matchedPoBom && isBuyItemType(inferItemType(matchedPoBom)));
+
+  const poTotalAmount = useMemo(
+    () =>
+      Math.round(
+        poForm.lines.reduce(
+          (sum, l) =>
+            sum +
+            Math.max(0, Number(l.quantity) || 0) * Math.max(0, Number(l.unitPrice) || 0),
+          0,
+        ) * 100,
+      ) / 100,
+    [poForm.lines],
+  );
+
+  const updatePoLine = (id: string, patch: Partial<PurchaseOrderLine>) => {
+    setPoForm((prev) => ({
+      ...prev,
+      lines: prev.lines.map((line) => {
+        if (line.id !== id) return line;
+        const next = { ...line, ...patch };
+        next.lineTotal =
+          Math.round(
+            Math.max(0, Number(next.quantity) || 0) *
+              Math.max(0, Number(next.unitPrice) || 0) *
+              100,
+          ) / 100;
+        return next;
+      }),
+    }));
+  };
+
+  const addPoLine = () => {
+    setPoForm((prev) => {
+      if (prev.lines.length >= 50) return prev;
+      return {
+        ...prev,
+        lines: [...prev.lines, makeBlankPoLine(prev.lines.length + 1)],
+      };
+    });
+  };
+
+  const removePoLine = (id: string) => {
+    setPoForm((prev) => {
+      if (prev.lines.length <= 1) return prev;
+      return {
+        ...prev,
+        lines: prev.lines
+          .filter((l) => l.id !== id)
+          .map((l, idx) => ({ ...l, lineNo: idx + 1 })),
+      };
+    });
+  };
 
   const filteredVendors = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -197,12 +283,19 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
     return [...purchaseRequisitions]
       .filter((pr) => {
         if (!q) return true;
+        const lines = getPrLines(pr);
         return (
           pr.prNumber.toLowerCase().includes(q) ||
           pr.itemCode.toLowerCase().includes(q) ||
           pr.materialName.toLowerCase().includes(q) ||
           pr.linkedWoNumber.toLowerCase().includes(q) ||
-          pr.preferredVendorName.toLowerCase().includes(q)
+          pr.preferredVendorName.toLowerCase().includes(q) ||
+          lines.some(
+            (l) =>
+              l.itemCode.toLowerCase().includes(q) ||
+              l.materialName.toLowerCase().includes(q) ||
+              (l.notes || '').toLowerCase().includes(q),
+          )
         );
       })
       .sort((a, b) => {
@@ -218,6 +311,14 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
     const to = po.emailedTo || po.vendorEmail || vendor?.email || '';
     const cc = po.ccEmail || securitySettings.poInternalCcEmail || activeCompany?.contactEmail || '';
     const companyName = activeCompany?.name || 'ForgeLine Manufacturing';
+    const lines = getPoLines(po);
+    const formattedLines = lines.map((l, idx) => {
+      const desc =
+        l.itemCode && !l.materialDesc.toUpperCase().includes(l.itemCode.toUpperCase())
+          ? `${l.itemCode} — ${l.materialDesc}`
+          : l.materialDesc || l.itemCode;
+      return `${idx + 1}. ${desc}${l.notes ? ` [${l.notes}]` : ''} | Qty: ${l.quantity}${l.uom ? ` ${l.uom}` : ''} | Unit: ${formatCurrency(l.unitPrice, cur)} | Amount: ${formatCurrency(l.lineTotal, cur)}`;
+    });
     setDispatchPo(po);
     setEmailTo(to);
     setEmailCc(cc);
@@ -228,9 +329,8 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
         '',
         `Please find attached our approved Purchase Order ${po.poNumber} for the following order:`,
         '',
-        `• Material: ${po.itemCode && !po.materialDesc.toUpperCase().includes(po.itemCode.toUpperCase()) ? `${po.itemCode} — ${po.materialDesc}` : po.materialDesc}`,
-        `• Quantity: ${po.quantity}`,
-        `• Unit Price: ${formatCurrency(po.unitPrice, cur)}`,
+        ...formattedLines,
+        '',
         `• Total Amount: ${formatCurrency(po.totalAmount, cur)}`,
         `• Expected Delivery Date: ${po.expectedDate}`,
         po.linkedPrNumber ? `• Reference PR: ${po.linkedPrNumber}` : '',
@@ -257,14 +357,11 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
       linkedWoId: '',
       linkedPrId: '',
       linkedPrNumber: '',
-      itemCode: '',
-      materialDesc: '',
-      quantity: 10,
-      unitPrice: 100,
       currency: defaultCurrency,
       expectedDate: '2027-01-20',
       notes: '',
       status: 'Draft',
+      lines: [makeBlankPoLine(1)],
     });
     setPoModalOpen(true);
   };
@@ -274,7 +371,24 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
       vendors.find((v) => v.id === pr.preferredVendorId) ||
       vendors.find((v) => v.status === 'Approved') ||
       vendors[0];
-    const matchedBom = findEngineeringItemByCode(pr.itemCode, boms);
+    const copiedLines: PurchaseOrderLine[] = getPrLines(pr).map((line, idx) => {
+      const matchedBom = findEngineeringItemByCode(line.itemCode, boms);
+      const qty = Math.max(1, Number(line.suggestedOrderQty) || 1);
+      const unitPrice = Math.max(0, Number(line.estimatedUnitPrice) || 0);
+      return {
+        id: generateDocId('pol'),
+        lineNo: idx + 1,
+        itemCode: matchedBom ? matchedBom.itemCode : line.itemCode,
+        materialDesc: matchedBom
+          ? (line.materialName.trim() || matchedBom.partName).slice(0, 180)
+          : line.materialName.slice(0, 180),
+        uom: (line.uom || 'PCS').slice(0, 16),
+        quantity: qty,
+        unitPrice,
+        lineTotal: Math.round(qty * unitPrice * 100) / 100,
+        ...(line.notes ? { notes: line.notes.slice(0, 240) } : {}),
+      };
+    });
     setEditingPo(null);
     setConvertingPr(pr);
     setPoForm({
@@ -283,14 +397,11 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
       linkedWoId: pr.linkedWoId || '',
       linkedPrId: pr.id,
       linkedPrNumber: pr.prNumber,
-      itemCode: matchedBom ? matchedBom.itemCode : pr.itemCode,
-      materialDesc: matchedBom ? (pr.materialName.trim() || matchedBom.partName).slice(0, 180) : '',
-      quantity: Math.max(1, pr.suggestedOrderQty),
-      unitPrice: pr.estimatedUnitPrice,
       currency: pr.currency || defaultCurrency,
       expectedDate: pr.requiredDate || '2027-01-20',
       notes: pr.notes || `Converted from ${pr.prNumber}.`,
       status: securitySettings.poApprovalRequired ? 'Pending Approval' : 'Draft',
+      lines: copiedLines.length > 0 ? copiedLines : [makeBlankPoLine(1)],
     });
     setPoModalOpen(true);
   };
@@ -300,6 +411,7 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
     eta.setDate(eta.getDate() + Math.max(1, quote.leadTimeDays || 7));
     const matchedBom = findEngineeringItemByCode(quote.materialCode, boms);
     const isBuy = Boolean(matchedBom && isBuyItemType(inferItemType(matchedBom)));
+    const qty = Math.max(1, quote.moq || 1);
     setEditingPo(null);
     setConvertingPr(null);
     setPoForm({
@@ -308,28 +420,46 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
       linkedWoId: '',
       linkedPrId: '',
       linkedPrNumber: '',
-      itemCode: matchedBom ? matchedBom.itemCode : quote.materialCode,
-      materialDesc: matchedBom
-        ? (isBuy && quote.materialName.trim() ? quote.materialName : matchedBom.partName).slice(0, 180)
-        : '',
-      quantity: Math.max(1, quote.moq || 1),
-      unitPrice: quote.unitPrice,
       currency: quote.currency || defaultCurrency,
       expectedDate: eta.toISOString().slice(0, 10),
       notes: `Quote ref: ${quote.quoteRef || '-'}`,
       status: 'Draft',
+      lines: [
+        {
+          id: generateDocId('pol'),
+          lineNo: 1,
+          itemCode: matchedBom ? matchedBom.itemCode : quote.materialCode,
+          materialDesc: matchedBom
+            ? (isBuy && quote.materialName.trim() ? quote.materialName : matchedBom.partName).slice(0, 180)
+            : '',
+          uom: quote.uom || 'PCS',
+          quantity: qty,
+          unitPrice: quote.unitPrice,
+          lineTotal: Math.round(qty * quote.unitPrice * 100) / 100,
+        },
+      ],
     });
     setPoModalOpen(true);
   };
 
   const openEditPo = (p: PurchaseOrder) => {
-    const directMatch = p.itemCode ? findEngineeringItemByCode(p.itemCode, boms) : undefined;
-    const prefixCode = p.materialDesc.split('—')[0]?.trim() || '';
-    const prefixMatch = !directMatch && prefixCode ? findEngineeringItemByCode(prefixCode, boms) : undefined;
-    const resolvedMatch = directMatch || prefixMatch;
-    const keepExistingDesc = Boolean(
-      resolvedMatch && (isBuyItemType(inferItemType(resolvedMatch)) || p.linkedPrId),
-    );
+    const loadedLines = getPoLines(p).map((line, idx) => {
+      const directMatch = line.itemCode ? findEngineeringItemByCode(line.itemCode, boms) : undefined;
+      const prefixCode = line.materialDesc.split('—')[0]?.trim() || '';
+      const prefixMatch = !directMatch && prefixCode ? findEngineeringItemByCode(prefixCode, boms) : undefined;
+      const resolvedMatch = directMatch || prefixMatch;
+      const keepExistingDesc = Boolean(
+        resolvedMatch && (isBuyItemType(inferItemType(resolvedMatch)) || p.linkedPrId),
+      );
+      return {
+        ...line,
+        lineNo: idx + 1,
+        itemCode: resolvedMatch ? resolvedMatch.itemCode : line.itemCode || '',
+        materialDesc: resolvedMatch
+          ? (keepExistingDesc && line.materialDesc.trim() ? line.materialDesc : resolvedMatch.partName).slice(0, 180)
+          : line.materialDesc,
+      };
+    });
     setEditingPo(p);
     setConvertingPr(null);
     setPoForm({
@@ -338,16 +468,11 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
       linkedWoId: p.linkedWoId,
       linkedPrId: p.linkedPrId || '',
       linkedPrNumber: p.linkedPrNumber || '',
-      itemCode: resolvedMatch ? resolvedMatch.itemCode : p.itemCode || '',
-      materialDesc: resolvedMatch
-        ? (keepExistingDesc && p.materialDesc.trim() ? p.materialDesc : resolvedMatch.partName).slice(0, 180)
-        : '',
-      quantity: p.quantity,
-      unitPrice: p.unitPrice,
       currency: p.currency || defaultCurrency,
       expectedDate: p.expectedDate,
       notes: p.notes || '',
       status: p.status,
+      lines: loadedLines.length > 0 ? loadedLines : [makeBlankPoLine(1)],
     });
     setPoModalOpen(true);
   };
@@ -359,20 +484,50 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
       notify('error', 'Select an approved vendor from the Vendors Master registry.');
       return;
     }
-    const verifiedBom = findEngineeringItemByCode(poForm.itemCode, boms);
-    if (!verifiedBom) {
-      notify(
-        'error',
-        `Material code "${poForm.itemCode.trim() || '(blank)'}" does not exist in Engineering Items. Ask the Engineering Admin to create it first.`,
-      );
+    if (poForm.lines.length === 0) {
+      notify('error', 'Add at least one PO line item.');
       return;
     }
+
+    const normalizedLines: PurchaseOrderLine[] = [];
+    for (let i = 0; i < poForm.lines.length; i += 1) {
+      const line = poForm.lines[i];
+      const verifiedBom = findEngineeringItemByCode(line.itemCode, boms);
+      if (!verifiedBom) {
+        notify(
+          'error',
+          `Line ${i + 1}: Material code "${line.itemCode.trim() || '(blank)'}" does not exist in Engineering Items. Ask the Engineering Admin to create it first.`,
+        );
+        return;
+      }
+      const qty = Math.max(1, Number(line.quantity) || 1);
+      const unitPrice = Math.max(0, Number(line.unitPrice) || 0);
+      const allowCustomPoDesc =
+        isBuyItemType(inferItemType(verifiedBom)) || Boolean(poForm.linkedPrId);
+      const finalLineDesc = allowCustomPoDesc
+        ? (line.materialDesc.trim() || verifiedBom.partName.trim()).slice(0, 180)
+        : verifiedBom.partName.trim().slice(0, 180);
+
+      normalizedLines.push({
+        id: line.id || generateDocId('pol'),
+        lineNo: i + 1,
+        itemCode: verifiedBom.itemCode.trim().slice(0, 40),
+        materialDesc: finalLineDesc,
+        uom: (line.uom || 'PCS').trim().slice(0, 16) || 'PCS',
+        quantity: qty,
+        unitPrice,
+        lineTotal: Math.round(qty * unitPrice * 100) / 100,
+        ...(line.notes?.trim() ? { notes: line.notes.trim().slice(0, 240) } : {}),
+      });
+    }
+
     const wo = workOrders.find((w) => w.id === poForm.linkedWoId);
     setSaving(true);
     try {
-      const qty = Math.max(1, Number(poForm.quantity) || 1);
-      const unitPrice = Math.max(0, Number(poForm.unitPrice) || 0);
-      const totalAmount = Math.round(qty * unitPrice * 100) / 100;
+      const firstLine = normalizedLines[0];
+      const totalQty = normalizedLines.reduce((s, l) => s + l.quantity, 0);
+      const totalAmount =
+        Math.round(normalizedLines.reduce((s, l) => s + l.lineTotal, 0) * 100) / 100;
       const nextStatus: PurchaseOrderStatus =
         securitySettings.poApprovalRequired &&
         (poForm.status === 'Approved' || poForm.status === 'Issued') &&
@@ -380,11 +535,6 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
         !canApprovePoAmount(totalAmount)
           ? 'Pending Approval'
           : poForm.status;
-
-      const allowCustomPoDesc = isBuyItemType(inferItemType(verifiedBom)) || Boolean(poForm.linkedPrId);
-      const finalPoDesc = allowCustomPoDesc
-        ? (poForm.materialDesc.trim() || verifiedBom.partName.trim()).slice(0, 180)
-        : verifiedBom.partName.trim().slice(0, 180);
 
       const payload: Record<string, unknown> = {
         vendorId: vendor.id,
@@ -394,14 +544,15 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
         linkedWoNumber: wo?.woNumber || '',
         linkedPrId: poForm.linkedPrId || '',
         linkedPrNumber: poForm.linkedPrNumber || '',
-        itemCode: verifiedBom.itemCode.trim().slice(0, 40),
-        materialDesc: finalPoDesc,
-        quantity: qty,
-        unitPrice,
+        itemCode: firstLine.itemCode,
+        materialDesc: summarizePoDescription(normalizedLines),
+        quantity: Math.max(1, totalQty),
+        unitPrice: firstLine.unitPrice,
         currency: poForm.currency,
         totalAmount,
         expectedDate: poForm.expectedDate.trim().slice(0, 32),
         notes: poForm.notes.trim().slice(0, 400),
+        lines: normalizedLines,
         status: nextStatus,
       };
       if (nextStatus === 'Pending Approval') {
@@ -410,7 +561,7 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
       }
       if (editingPo) {
         await updateRecord('purchaseOrders', editingPo.id, payload);
-        notify('success', `Updated ${editingPo.poNumber}.`);
+        notify('success', `Updated ${editingPo.poNumber} (${normalizedLines.length} line${normalizedLines.length === 1 ? '' : 's'}).`);
       } else {
         const finalPoNumber = await consumeDocumentNumber('purchaseOrder', poForm.poNumber);
         const newPoId = generateDocId('po');
@@ -428,8 +579,8 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
         notify(
           'success',
           convertingPr
-            ? `Converted ${convertingPr.prNumber} to ${finalPoNumber}${nextStatus === 'Pending Approval' ? ' and submitted for Manager approval.' : '.'}`
-            : `Created ${finalPoNumber}.`,
+            ? `Converted ${convertingPr.prNumber} to ${finalPoNumber} (${normalizedLines.length} line${normalizedLines.length === 1 ? '' : 's'})${nextStatus === 'Pending Approval' ? ' and submitted for Manager approval.' : '.'}`
+            : `Created ${finalPoNumber} (${normalizedLines.length} line${normalizedLines.length === 1 ? '' : 's'}).`,
         );
       }
       setPoModalOpen(false);
@@ -680,6 +831,12 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
               Export CSV
             </button>
           )}
+          {tab === 'vendors' && canEditVendors && (
+            <button type="button" onClick={() => setImportOpen(true)} className={btnSecondary}>
+              <Upload className="w-3.5 h-3.5" />
+              Import
+            </button>
+          )}
           {tab !== 'prs' && (tab === 'pos' ? canPo : canEditVendors) && (
             <button
               type="button"
@@ -700,16 +857,6 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
           )}
         </div>
       </div>
-
-      {(tab === 'pos' || tab === 'prs') && !canPo && (
-        <ReadOnlyNotice department="Purchase Orders & PRs" ownerLabel="Purchasing Department" />
-      )}
-      {tab === 'sourcing' && !canEditVendors && (
-        <ReadOnlyNotice department="Raw Material Sourcing & Prices" ownerLabel="Vendors Master" />
-      )}
-      {tab === 'vendors' && !canEditVendors && (
-        <ReadOnlyNotice department="Vendors Master" ownerLabel="Vendors Master" />
-      )}
 
       {/* PR -> PO Conversion Prompt Banner */}
       {tab === 'pos' && pendingPrs.length > 0 && (
@@ -756,10 +903,22 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <ModuleTabs
           tabs={[
-            { key: 'pos', label: 'Purchase Orders', count: purchaseOrders.length },
-            { key: 'prs', label: 'Purchase Requisitions', count: pendingPrs.length || purchaseRequisitions.length },
-            { key: 'sourcing', label: 'Raw Material Sourcing', count: materialPrices.length },
-            { key: 'vendors', label: 'Vendors Master', count: vendors.length },
+            ...(canPo
+              ? [
+                  { key: 'pos', label: 'Purchase Orders', count: purchaseOrders.length },
+                  {
+                    key: 'prs',
+                    label: 'Purchase Requisitions',
+                    count: pendingPrs.length || purchaseRequisitions.length,
+                  },
+                ]
+              : []),
+            ...(canEditVendors
+              ? [
+                  { key: 'sourcing', label: 'Raw Material Sourcing', count: materialPrices.length },
+                  { key: 'vendors', label: 'Vendors Master', count: vendors.length },
+                ]
+              : []),
           ]}
           active={tab}
           onChange={(k) => setTab(k as 'pos' | 'prs' | 'sourcing' | 'vendors')}
@@ -808,27 +967,57 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs">
-                  {filteredPRs.map((pr) => (
+                  {filteredPRs.map((pr) => {
+                    const prLines = getPrLines(pr);
+                    return (
                     <tr key={pr.id} className="hover:bg-slate-50 transition-colors">
-                      <td className="py-3 px-4 font-mono font-medium text-slate-900 whitespace-nowrap">
+                      <td className="py-3 px-4 font-mono font-medium text-slate-900 whitespace-nowrap align-top">
                         {pr.prNumber}
+                        {prLines.length > 1 && (
+                          <span className="block text-[10px] font-sans font-medium text-blue-700 mt-0.5">
+                            {prLines.length} lines
+                          </span>
+                        )}
                         {pr.isUrgent && (
                           <span className="block text-[10px] font-sans font-semibold text-red-700">
                             Urgent
                           </span>
                         )}
                       </td>
-                      <td className="py-3 px-3">
-                        <div className="font-medium text-slate-900">{pr.materialName}</div>
-                        <div className="text-[11px] text-slate-500 font-mono">
-                          {pr.itemCode} · {pr.linkedWoNumber || 'General'}
+                      <td className="py-3 px-3 align-top">
+                        <div className="space-y-0.5">
+                          {prLines.slice(0, 3).map((l) => (
+                            <div key={l.id} className="leading-snug">
+                              <div>
+                                <span className="font-medium text-slate-900">{l.materialName}</span>
+                                <span className="text-[11px] text-slate-500 font-mono ml-1.5">
+                                  ({l.itemCode} · {l.suggestedOrderQty} {l.uom})
+                                </span>
+                              </div>
+                              {l.notes && (
+                                <div className="text-[11px] text-blue-700">
+                                  Spec: {l.notes}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                          {prLines.length > 3 && (
+                            <div className="text-[11px] text-slate-500">
+                              +{prLines.length - 3} more line{prLines.length - 3 === 1 ? '' : 's'}
+                            </div>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-400 font-mono mt-0.5">
+                          WO: {pr.linkedWoNumber || 'General'}
                         </div>
                       </td>
-                      <td className="py-3 px-3 text-slate-700">{pr.preferredVendorName}</td>
-                      <td className="py-3 px-3 font-mono tabular-nums text-right text-slate-900 whitespace-nowrap">
-                        {pr.suggestedOrderQty} {pr.uom}
+                      <td className="py-3 px-3 text-slate-700 align-top">{pr.preferredVendorName}</td>
+                      <td className="py-3 px-3 font-mono tabular-nums text-right text-slate-900 whitespace-nowrap align-top">
+                        {prLines.length === 1
+                          ? `${prLines[0].suggestedOrderQty} ${prLines[0].uom}`
+                          : `${prLines.reduce((s, l) => s + l.suggestedOrderQty, 0)} total`}
                       </td>
-                      <td className="py-3 px-3 font-mono tabular-nums text-right text-slate-700 whitespace-nowrap">
+                      <td className="py-3 px-3 font-mono tabular-nums text-right text-slate-700 whitespace-nowrap align-top">
                         {formatCurrency(pr.estimatedTotal, pr.currency)}
                       </td>
                       <td className="py-3 px-3 font-mono tabular-nums text-[11px] text-slate-600 whitespace-nowrap">
@@ -860,7 +1049,8 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
                         )}
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -895,17 +1085,41 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
                   {filteredPOs.map((p) => {
                     const poCurrency = p.currency || defaultCurrency;
                     const withinMyLimit = canApprovePoAmount(p.totalAmount);
+                    const poLines = getPoLines(p);
                     return (
                     <tr key={p.id} className="hover:bg-slate-50 transition-colors">
-                      <td className="py-3 px-4 font-mono font-medium text-slate-900 whitespace-nowrap">
+                      <td className="py-3 px-4 font-mono font-medium text-slate-900 whitespace-nowrap align-top">
                         {p.poNumber}
-                      </td>
-                      <td className="py-3 px-4 text-slate-800 whitespace-nowrap">{p.vendorName}</td>
-                      <td className="py-3 px-4 text-slate-700 max-w-[260px]">
-                        <div className="truncate font-medium text-slate-900">{p.materialDesc}</div>
-                        {p.itemCode && (
-                          <div className="text-[11px] font-mono text-slate-500">{p.itemCode}</div>
+                        {poLines.length > 1 && (
+                          <span className="block text-[10px] font-sans font-medium text-blue-700 mt-0.5">
+                            {poLines.length} lines
+                          </span>
                         )}
+                      </td>
+                      <td className="py-3 px-4 text-slate-800 whitespace-nowrap align-top">{p.vendorName}</td>
+                      <td className="py-3 px-4 text-slate-700 max-w-[290px] align-top">
+                        <div className="space-y-0.5">
+                          {poLines.slice(0, 3).map((l) => (
+                            <div key={l.id} className="leading-snug">
+                              <div className="truncate">
+                                <span className="font-medium text-slate-900">{l.materialDesc}</span>
+                                <span className="text-[11px] font-mono text-slate-500 ml-1.5">
+                                  ({l.itemCode} · {l.quantity})
+                                </span>
+                              </div>
+                              {l.notes && (
+                                <div className="text-[11px] text-blue-700 truncate" title={l.notes}>
+                                  Spec: {l.notes}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                          {poLines.length > 3 && (
+                            <div className="text-[11px] text-slate-500">
+                              +{poLines.length - 3} more line{poLines.length - 3 === 1 ? '' : 's'}
+                            </div>
+                          )}
+                        </div>
                         {p.status === 'Rejected' && p.rejectionReason && (
                           <div className="mt-0.5 text-[10px] text-red-700 font-medium line-clamp-1" title={p.rejectionReason}>
                             Rejected: {p.rejectionReason}
@@ -932,21 +1146,34 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
                           );
                         })()}
                       </td>
-                      <td className="py-3 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                      <td className="py-3 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap align-top">
                         {p.linkedPrNumber && <div>{p.linkedPrNumber}</div>}
                         <div>{p.linkedWoNumber || (p.linkedPrNumber ? '' : '—')}</div>
                       </td>
-                      <td className="py-3 px-3 font-mono tabular-nums text-right text-slate-700">
-                        {p.quantity}
+                      <td className="py-3 px-3 font-mono tabular-nums text-right text-slate-700 align-top">
+                        {poLines.reduce((s, l) => s + l.quantity, 0)}
                       </td>
-                      <td className="py-3 px-3 font-mono tabular-nums text-right text-slate-900 font-medium whitespace-nowrap">
+                      <td className="py-3 px-3 font-mono tabular-nums text-right text-slate-900 font-medium whitespace-nowrap align-top">
                         {formatCurrency(p.totalAmount, poCurrency)}
                       </td>
                       <td className="py-3 px-3 font-mono tabular-nums text-slate-600 whitespace-nowrap">
                         {p.expectedDate}
                       </td>
-                      <td className="py-3 px-3 whitespace-nowrap">
+                      <td className="py-3 px-3 whitespace-nowrap align-top">
                         <StatusText status={p.status} />
+                        {p.receivedDate && (p.status === 'Partially Received' || p.status === 'Received' || p.status === 'Closed') && (
+                          <div className="text-[10px] font-mono text-emerald-700 mt-0.5">
+                            Rec: {p.receivedDate}
+                            {p.earlyDelivery && (
+                              <span className="ml-1 font-sans font-semibold text-blue-700">(Early)</span>
+                            )}
+                          </div>
+                        )}
+                        {p.grnRef && (
+                          <div className="text-[10px] font-mono text-slate-500">
+                            DO: {p.grnRef}
+                          </div>
+                        )}
                         {p.approvedBy && (p.status === 'Approved' || p.status === 'Issued' || p.status === 'Received' || p.status === 'Partially Received' || p.status === 'Closed') && (
                           <div className="text-[10px] text-slate-400 mt-0.5">
                             by {p.approvedBy}{p.approvedLevel ? ` (${p.approvedLevel})` : ''}
@@ -1178,13 +1405,20 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
       {/* PO Modal */}
       <Modal
         open={poModalOpen}
-        title={editingPo ? `Edit ${editingPo.poNumber}` : 'New Purchase Order'}
-        subtitle="Select an approved vendor from the Purchasing master registry."
+        maxWidth="max-w-4xl"
+        title={
+          editingPo
+            ? `Edit ${editingPo.poNumber}`
+            : convertingPr
+              ? `Convert ${convertingPr.prNumber} to Purchase Order`
+              : 'New Purchase Order'
+        }
+        subtitle="Select an approved vendor and add one or more PO line items."
         onClose={() => setPoModalOpen(false)}
       >
         <form onSubmit={(e) => void savePo(e)} className="space-y-4">
           {!editingPo && materialPrices.some((m) => m.unitPrice > 0) && (
-            <Field label="Apply Sourced Material Price (Optional)">
+            <Field label="Add Line from Sourced Material Price (Optional)">
               <select
                 value=""
                 onChange={(e) => {
@@ -1193,20 +1427,35 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
                   const eta = new Date();
                   eta.setDate(eta.getDate() + Math.max(1, picked.leadTimeDays || 7));
                   const matchedBom = findEngineeringItemByCode(picked.materialCode, boms);
-                  setPoForm({
-                    ...poForm,
-                    vendorId: picked.vendorId,
+                  const qty = Math.max(1, picked.moq || 1);
+                  const newLine: PurchaseOrderLine = {
+                    id: generateDocId('pol'),
+                    lineNo: 1,
                     itemCode: matchedBom ? matchedBom.itemCode : picked.materialCode,
                     materialDesc: matchedBom ? matchedBom.partName.slice(0, 180) : '',
+                    uom: picked.uom || 'PCS',
+                    quantity: qty,
                     unitPrice: picked.unitPrice,
-                    currency: picked.currency || poForm.currency,
-                    quantity: Math.max(1, picked.moq || poForm.quantity),
-                    expectedDate: eta.toISOString().slice(0, 10),
+                    lineTotal: Math.round(qty * picked.unitPrice * 100) / 100,
+                  };
+                  setPoForm((prev) => {
+                    const isFirstBlank =
+                      prev.lines.length === 1 && !prev.lines[0].itemCode.trim();
+                    const nextLines = isFirstBlank
+                      ? [newLine]
+                      : [...prev.lines, { ...newLine, lineNo: prev.lines.length + 1 }].slice(0, 50);
+                    return {
+                      ...prev,
+                      vendorId: prev.vendorId || picked.vendorId,
+                      currency: isFirstBlank ? picked.currency || prev.currency : prev.currency,
+                      expectedDate: isFirstBlank ? eta.toISOString().slice(0, 10) : prev.expectedDate,
+                      lines: nextLines,
+                    };
                   });
                 }}
                 className={inputCls}
               >
-                <option value="">Pick an awarded / quoted raw material price...</option>
+                <option value="">Pick an awarded / quoted raw material price to add as a line...</option>
                 {[...materialPrices]
                   .filter((m) => m.unitPrice > 0)
                   .sort((a, b) => Number(b.isPreferred) - Number(a.isPreferred))
@@ -1247,68 +1496,14 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
               </select>
             </Field>
           </div>
-          <MaterialCodeLookupField
-            datalistId="po-engineering-items"
-            label="Material Code (Engineering Item)"
-            value={poForm.itemCode}
-            boms={boms}
-            canCreateEngineeringItem={canEditBoms}
-            onOpenEngineering={() => {
-              setPoModalOpen(false);
-              onOpenEngineering?.();
-            }}
-            documentLabel="PO"
-            onChange={(nextCode, matched) => {
-              setPoForm((prev) => ({
-                ...prev,
-                itemCode: nextCode,
-                materialDesc: matched ? matched.partName.slice(0, 180) : '',
-              }));
-            }}
-          />
-          <Field
-            label={
-              convertingPr
-                ? `Material Description (Copied from ${convertingPr.prNumber}${isPoBuyItem ? ' · Editable' : ''})`
-                : isPoBuyItem
-                  ? 'Material Description (Editable — e.g. color, size, or model)'
-                  : 'Material Description (Auto-filled from Engineering Item)'
-            }
-            required
-          >
-            <input
-              type="text"
-              required
-              readOnly={!isPoBuyItem}
-              maxLength={180}
-              value={poForm.materialDesc}
-              onChange={(e) => {
-                if (isPoBuyItem) {
-                  setPoForm((prev) => ({ ...prev, materialDesc: e.target.value }));
-                }
-              }}
-              placeholder={
-                poForm.itemCode.trim()
-                  ? isPoBuyItem
-                    ? 'e.g. Marker Pen - Red'
-                    : 'Waiting for valid Engineering Item code...'
-                  : 'Enter a Material Code above to auto-fill description'
-              }
-              className={
-                isPoBuyItem
-                  ? inputCls
-                  : `${inputCls} bg-slate-50 text-slate-700 cursor-not-allowed`
-              }
-            />
-          </Field>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
             <Field label="Link Work Order (Optional)">
               <select
                 value={poForm.linkedWoId}
                 onChange={(e) => setPoForm({ ...poForm, linkedWoId: e.target.value })}
                 className={inputCls}
               >
-                <option value="">General Stock Replenishment</option>
+                <option value="">General Stock</option>
                 {workOrders.map((w) => (
                   <option key={w.id} value={w.id}>
                     {w.woNumber} — {w.partName}
@@ -1324,50 +1519,6 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
                 value={poForm.expectedDate}
                 onChange={(e) => setPoForm({ ...poForm, expectedDate: e.target.value })}
                 className={inputCls}
-              />
-            </Field>
-          </div>
-          {(() => {
-            if (!poForm.linkedWoId) return null;
-            const wo = workOrders.find((w) => w.id === poForm.linkedWoId);
-            if (!wo) return null;
-            const so = salesOrders.find((s) => s.id === wo.salesOrderId);
-            const remark = wo.remarks || so?.leadTimeAlertRemark || '';
-            const isAlert = Boolean(wo.leadTimeAlert || so?.leadTimeAlert);
-            if (!remark) return null;
-            return (
-              <div
-                className={`rounded-lg border px-3 py-2 text-[11px] flex items-start gap-2 ${
-                  isAlert
-                    ? 'bg-amber-50 border-amber-200 text-amber-900'
-                    : 'bg-slate-50 border-slate-200 text-slate-700'
-                }`}
-              >
-                {isAlert && <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />}
-                <span>{remark}</span>
-              </div>
-            );
-          })()}
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-            <Field label="Quantity" required>
-              <input
-                type="number"
-                min={1}
-                required
-                value={poForm.quantity}
-                onChange={(e) => setPoForm({ ...poForm, quantity: Number(e.target.value) })}
-                className={`${inputCls} font-mono tabular-nums`}
-              />
-            </Field>
-            <Field label={`Unit Price (${poForm.currency})`} required>
-              <input
-                type="number"
-                min={0}
-                step="0.01"
-                required
-                value={poForm.unitPrice}
-                onChange={(e) => setPoForm({ ...poForm, unitPrice: Number(e.target.value) })}
-                className={`${inputCls} font-mono tabular-nums`}
               />
             </Field>
             <Field label="Currency">
@@ -1405,6 +1556,208 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
               </select>
             </Field>
           </div>
+          {(() => {
+            if (!poForm.linkedWoId) return null;
+            const wo = workOrders.find((w) => w.id === poForm.linkedWoId);
+            if (!wo) return null;
+            const so = salesOrders.find((s) => s.id === wo.salesOrderId);
+            const remark = wo.remarks || so?.leadTimeAlertRemark || '';
+            const isAlert = Boolean(wo.leadTimeAlert || so?.leadTimeAlert);
+            if (!remark) return null;
+            return (
+              <div
+                className={`rounded-lg border px-3 py-2 text-[11px] flex items-start gap-2 ${
+                  isAlert
+                    ? 'bg-amber-50 border-amber-200 text-amber-900'
+                    : 'bg-slate-50 border-slate-200 text-slate-700'
+                }`}
+              >
+                {isAlert && <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />}
+                <span>{remark}</span>
+              </div>
+            );
+          })()}
+
+          {/* Multi-Line PO Items */}
+          <div className="border border-slate-200 rounded-xl overflow-hidden">
+            <div className="flex items-center justify-between px-4 py-2.5 bg-slate-50 border-b border-slate-200">
+              <div>
+                <p className="text-xs font-semibold text-slate-900">
+                  PO Line Items ({poForm.lines.length})
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  {convertingPr
+                    ? `Copied exactly from ${convertingPr.prNumber}. Buy Item descriptions remain editable.`
+                    : 'Buy Item descriptions can be edited per line (e.g. color, size, or model).'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={addPoLine}
+                disabled={poForm.lines.length >= 50}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#1D4ED8] bg-white border border-blue-200 rounded-md hover:bg-blue-50 cursor-pointer disabled:opacity-50"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add PO Line
+              </button>
+            </div>
+            <div className="divide-y divide-slate-200">
+              {poForm.lines.map((line, idx) => {
+                const matched = findEngineeringItemByCode(line.itemCode, boms);
+                const isLineEditable = Boolean(
+                  matched && (isBuyItemType(inferItemType(matched)) || poForm.linkedPrId),
+                );
+                const lineAmount =
+                  Math.max(0, Number(line.quantity) || 0) *
+                  Math.max(0, Number(line.unitPrice) || 0);
+                return (
+                  <div key={line.id} className="p-3.5 space-y-2.5 bg-white">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-mono font-semibold text-slate-500">
+                        Line {idx + 1}
+                      </span>
+                      <div className="flex items-center gap-3">
+                        <span className="text-xs font-mono text-slate-700">
+                          Subtotal:{' '}
+                          <strong className="text-slate-900">
+                            {formatCurrency(lineAmount, poForm.currency)}
+                          </strong>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => removePoLine(line.id)}
+                          disabled={poForm.lines.length <= 1}
+                          className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                          title="Remove line"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                    <MaterialCodeLookupField
+                      datalistId={`po-engineering-items-${line.id}`}
+                      label="Material Code (Engineering Item)"
+                      value={line.itemCode}
+                      boms={boms}
+                      canCreateEngineeringItem={canEditBoms}
+                      onOpenEngineering={() => {
+                        setPoModalOpen(false);
+                        onOpenEngineering?.();
+                      }}
+                      documentLabel="PO"
+                      onChange={(nextCode, found) => {
+                        updatePoLine(line.id, {
+                          itemCode: nextCode,
+                          materialDesc: found ? found.partName.slice(0, 180) : '',
+                        });
+                      }}
+                    />
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                      <div className="sm:col-span-6">
+                        <Field
+                          label={
+                            isLineEditable
+                              ? 'Description (Editable)'
+                              : 'Description (Auto-filled)'
+                          }
+                          required
+                        >
+                          <input
+                            type="text"
+                            required
+                            readOnly={!isLineEditable}
+                            maxLength={180}
+                            value={line.materialDesc}
+                            onChange={(e) => {
+                              if (isLineEditable) {
+                                updatePoLine(line.id, { materialDesc: e.target.value });
+                              }
+                            }}
+                            placeholder={
+                              line.itemCode.trim()
+                                ? isLineEditable
+                                  ? 'e.g. Marker Pen - Red'
+                                  : 'Waiting for valid Engineering Item code...'
+                                : 'Enter Material Code above'
+                            }
+                            className={
+                              isLineEditable
+                                ? inputCls
+                                : `${inputCls} bg-slate-50 text-slate-700 cursor-not-allowed`
+                            }
+                          />
+                        </Field>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <Field label="UOM">
+                          <input
+                            type="text"
+                            maxLength={16}
+                            value={line.uom || 'PCS'}
+                            onChange={(e) => updatePoLine(line.id, { uom: e.target.value })}
+                            placeholder="PCS"
+                            className={`${inputCls} font-mono uppercase`}
+                          />
+                        </Field>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <Field label="Qty" required>
+                          <input
+                            type="number"
+                            min={1}
+                            required
+                            value={line.quantity}
+                            onChange={(e) =>
+                              updatePoLine(line.id, { quantity: Number(e.target.value) })
+                            }
+                            className={`${inputCls} font-mono tabular-nums`}
+                          />
+                        </Field>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <Field label="Unit Price" required>
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            required
+                            value={line.unitPrice}
+                            onChange={(e) =>
+                              updatePoLine(line.id, { unitPrice: Number(e.target.value) })
+                            }
+                            className={`${inputCls} font-mono tabular-nums`}
+                          />
+                        </Field>
+                      </div>
+                    </div>
+                    <Field
+                      label={
+                        matched && isBuyItemType(inferItemType(matched)) && getBuyItemCategory(matched) === 'Fixed Asset'
+                          ? 'Brand / Model / Spec (Optional)'
+                          : 'Variant / Color / Spec (Optional)'
+                      }
+                    >
+                      <input
+                        type="text"
+                        maxLength={240}
+                        value={line.notes || ''}
+                        onChange={(e) => updatePoLine(line.id, { notes: e.target.value })}
+                        placeholder={
+                          matched && isBuyItemType(inferItemType(matched)) && getBuyItemCategory(matched) === 'Fixed Asset'
+                            ? 'e.g. Dell Latitude 5440, Intel i7, 16GB RAM, 512GB SSD, 3Y warranty'
+                            : matched && isBuyItemType(inferItemType(matched)) && getBuyItemCategory(matched) === 'Consumable'
+                              ? 'e.g. Black, Red, or Blue (or size / packing)'
+                              : 'e.g. Color, brand, model, grade, or specification'
+                        }
+                        className={inputCls}
+                      />
+                    </Field>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
           <Field label="Notes / Supplier Instructions (Optional)">
             <textarea
               rows={2}
@@ -1417,19 +1770,16 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
           </Field>
           <div className="flex items-center justify-between pt-2 border-t border-slate-200">
             <span className="text-xs font-mono text-slate-500">
-              Total:{' '}
+              Total ({poForm.lines.length} line{poForm.lines.length === 1 ? '' : 's'}):{' '}
               <strong className="text-slate-900">
-                {formatCurrency(
-                  Math.max(0, Number(poForm.quantity) || 0) * Math.max(0, Number(poForm.unitPrice) || 0),
-                  poForm.currency,
-                )}
+                {formatCurrency(poTotalAmount, poForm.currency)}
               </strong>
             </span>
             <div className="flex items-center gap-2.5">
               <button type="button" onClick={() => setPoModalOpen(false)} className={btnSecondary}>
                 Cancel
               </button>
-              <button type="submit" disabled={saving || !matchedPoBom} className={btnPrimary}>
+              <button type="submit" disabled={saving || !allPoLinesValid} className={btnPrimary}>
                 {saving ? 'Saving...' : editingPo ? 'Update PO' : convertingPr ? 'Create PO from PR' : 'Create PO'}
               </button>
             </div>
@@ -1721,6 +2071,12 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
           </div>
         )}
       </Modal>
+      <DataImportModal
+        open={importOpen}
+        defaultDataset="vendors"
+        lockDataset
+        onClose={() => setImportOpen(false)}
+      />
     </div>
   );
 }

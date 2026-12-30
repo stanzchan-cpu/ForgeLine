@@ -24,9 +24,11 @@ import {
   ChevronDown,
   PowerOff,
   FileSpreadsheet,
+  ClipboardList,
+  BarChart3,
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { ROLE_LABELS, type CompanyModuleKey, type ModuleKey } from '../types/erp';
+import { ROLE_LABELS, type ModuleKey } from '../types/erp';
 import { OverviewModule } from './OverviewModule';
 import { SalesModule } from './SalesModule';
 import { EngineeringModule } from './EngineeringModule';
@@ -40,16 +42,8 @@ import { AdminModule } from './AdminModule';
 import { CompaniesModule } from './CompaniesModule';
 import { CommandPalette } from './CommandPalette';
 import { OnboardingGuideModal } from './OnboardingGuideModal';
-
-const DEPARTMENT_MODULE_SET = new Set<string>([
-  'sales',
-  'engineering',
-  'planning',
-  'purchasing',
-  'production',
-  'logistics',
-  'finance',
-]);
+import { PurchaseRequestsModule } from './PurchaseRequestsModule';
+import { ReportsModule } from './ReportsModule';
 
 const NAV_ITEMS: {
   key: ModuleKey;
@@ -58,6 +52,8 @@ const NAV_ITEMS: {
   icon: typeof LayoutDashboard;
 }[] = [
   { key: 'overview', label: 'Dashboard', group: 'control', icon: LayoutDashboard },
+  { key: 'requests', label: 'Purchase Requests', group: 'control', icon: ClipboardList },
+  { key: 'reports', label: 'Reports', group: 'control', icon: BarChart3 },
   { key: 'sales', label: 'Sales', group: 'departments', icon: TrendingUp },
   { key: 'engineering', label: 'Engineering', group: 'departments', icon: Cpu },
   { key: 'planning', label: 'Planning', group: 'departments', icon: CalendarRange },
@@ -98,7 +94,7 @@ export function ErpShell() {
     activeCompany,
     activeCompanyId,
     setActiveCompanyId,
-    isModuleEnabled,
+    canAccessModule,
     notify,
     isRealAdmin,
   } = useErp();
@@ -116,23 +112,12 @@ export function ErpShell() {
     [accessibleCompanies],
   );
 
-  const isNavModuleEnabled = useMemo(
-    () => (key: ModuleKey) => {
-      if (key === 'kastam') return isModuleEnabled('logistics');
-      if (DEPARTMENT_MODULE_SET.has(key)) {
-        return isModuleEnabled(key as CompanyModuleKey);
-      }
-      return true;
-    },
-    [isModuleEnabled],
-  );
-
-  // If the user is on a department module that gets disabled for the active company, return to dashboard
+  // Redirect to dashboard if the active module is disabled or the user does not have access
   useEffect(() => {
-    if (!isNavModuleEnabled(activeModule)) {
+    if (!canAccessModule(activeModule)) {
       setActiveModule('overview');
     }
-  }, [activeModule, isNavModuleEnabled]);
+  }, [activeModule, canAccessModule]);
 
   // Global Cmd+K / Ctrl+K shortcut
   useEffect(() => {
@@ -169,18 +154,23 @@ export function ErpShell() {
         vendors.filter((v) => v.approvalStatus === 'Pending Approval').length
       : 0;
 
+    const myPendingPrs = purchaseRequisitions.filter(
+      (pr) => pr.status === 'Pending PO' && pr.ownerId && user?.uid && pr.ownerId === user.uid,
+    ).length;
+
     return {
-      sales: salesQuotes || undefined,
-      planning: planningOpen || undefined,
-      purchasing: purchasingPending || undefined,
-      production: productionActive || undefined,
-      logistics: logisticsQueue || undefined,
-      kastam: pendingCustoms || undefined,
-      finance: financeOpen || undefined,
-      companies: enabledCompanies.length || undefined,
-      admin: adminApprovals || undefined,
+      requests: myPendingPrs || undefined,
+      sales: canAccessModule('sales') ? salesQuotes || undefined : undefined,
+      planning: canAccessModule('planning') ? planningOpen || undefined : undefined,
+      purchasing: canAccessModule('purchasing') ? purchasingPending || undefined : undefined,
+      production: canAccessModule('production') ? productionActive || undefined : undefined,
+      logistics: canAccessModule('logistics') ? logisticsQueue || undefined : undefined,
+      kastam: canAccessModule('kastam') ? pendingCustoms || undefined : undefined,
+      finance: canAccessModule('finance') ? financeOpen || undefined : undefined,
+      companies: canAccessModule('companies') ? enabledCompanies.length || undefined : undefined,
+      admin: canAccessModule('admin') ? adminApprovals || undefined : undefined,
     };
-  }, [salesOrders, workOrders, purchaseRequisitions, purchaseOrders, materialPrices, shipments, customsDeclarations, invoices, customers, vendors, enabledCompanies.length, isRealAdmin]);
+  }, [salesOrders, workOrders, purchaseRequisitions, purchaseOrders, materialPrices, shipments, customsDeclarations, invoices, customers, vendors, enabledCompanies.length, isRealAdmin, user?.uid, canAccessModule]);
 
   const activeNav = NAV_ITEMS.find((n) => n.key === activeModule) || NAV_ITEMS[0];
 
@@ -200,7 +190,7 @@ export function ErpShell() {
   ) => {
     const items = NAV_ITEMS.filter((i) => {
       if (i.group !== group) return false;
-      return isNavModuleEnabled(i.key);
+      return canAccessModule(i.key);
     });
     if (items.length === 0) return null;
     return (
@@ -304,7 +294,7 @@ export function ErpShell() {
           <button
             type="button"
             onClick={() => {
-              if (isRealAdmin) handleSelectModule('companies');
+              if (canAccessModule('companies')) handleSelectModule('companies');
             }}
             title={
               activeCompany
@@ -385,7 +375,7 @@ export function ErpShell() {
                     No enabled companies yet.
                   </p>
                 )}
-                {isRealAdmin && (
+                {canAccessModule('companies') && (
                   <div className="border-t border-slate-100 mt-1 pt-1 px-1.5">
                     <button
                       type="button"
@@ -600,20 +590,36 @@ export function ErpShell() {
             </div>
           )}
           {activeModule === 'overview' && <OverviewModule onNavigate={handleSelectModule} />}
-          {activeModule === 'sales' && isModuleEnabled('sales') && <SalesModule />}
-          {activeModule === 'engineering' && isModuleEnabled('engineering') && <EngineeringModule />}
-          {activeModule === 'planning' && isModuleEnabled('planning') && (
-            <PlanningModule onOpenEngineering={() => handleSelectModule('engineering')} />
+          {activeModule === 'requests' && (
+            <PurchaseRequestsModule
+              onOpenEngineering={
+                canAccessModule('engineering') ? () => handleSelectModule('engineering') : undefined
+              }
+            />
           )}
-          {activeModule === 'purchasing' && isModuleEnabled('purchasing') && (
-            <PurchasingModule onOpenEngineering={() => handleSelectModule('engineering')} />
+          {activeModule === 'reports' && <ReportsModule />}
+          {activeModule === 'sales' && canAccessModule('sales') && <SalesModule />}
+          {activeModule === 'engineering' && canAccessModule('engineering') && <EngineeringModule />}
+          {activeModule === 'planning' && canAccessModule('planning') && (
+            <PlanningModule
+              onOpenEngineering={
+                canAccessModule('engineering') ? () => handleSelectModule('engineering') : undefined
+              }
+            />
           )}
-          {activeModule === 'production' && isModuleEnabled('production') && <ProductionModule />}
-          {activeModule === 'logistics' && isModuleEnabled('logistics') && <LogisticsModule />}
-          {activeModule === 'kastam' && isModuleEnabled('logistics') && <KastamModule />}
-          {activeModule === 'finance' && isModuleEnabled('finance') && <FinanceModule />}
-          {activeModule === 'companies' && <CompaniesModule />}
-          {activeModule === 'admin' && <AdminModule />}
+          {activeModule === 'purchasing' && canAccessModule('purchasing') && (
+            <PurchasingModule
+              onOpenEngineering={
+                canAccessModule('engineering') ? () => handleSelectModule('engineering') : undefined
+              }
+            />
+          )}
+          {activeModule === 'production' && canAccessModule('production') && <ProductionModule />}
+          {activeModule === 'logistics' && canAccessModule('logistics') && <LogisticsModule />}
+          {activeModule === 'kastam' && canAccessModule('kastam') && <KastamModule />}
+          {activeModule === 'finance' && canAccessModule('finance') && <FinanceModule />}
+          {activeModule === 'companies' && canAccessModule('companies') && <CompaniesModule />}
+          {activeModule === 'admin' && canAccessModule('admin') && <AdminModule />}
         </main>
       </div>
 

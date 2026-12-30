@@ -9,6 +9,7 @@ import {
   ArrowUp,
   ArrowDown,
   Layers,
+  Upload,
 } from 'lucide-react';
 import { generateDocId, useErp } from '../context/ErpContext';
 import {
@@ -35,6 +36,7 @@ import {
 } from '../utils/bomTree';
 import { MULTI_LEVEL_BOM_SEEDS } from '../utils/multiLevelBomSeed';
 import { BomTreeExplorer } from './BomTreeExplorer';
+import { DataImportModal } from './DataImportPanel';
 import {
   AuditDiffModal,
   btnPrimary,
@@ -73,6 +75,7 @@ export function EngineeringModule() {
   const [divisionFilter, setDivisionFilter] = useState<'All' | Division>('All');
   const [categoryFilter, setCategoryFilter] = useState<string>('All');
   const [upgrading, setUpgrading] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [modalTab, setModalTab] = useState<'details' | 'components' | 'routing'>('details');
@@ -566,6 +569,12 @@ export function EngineeringModule() {
             >
               <Layers className="w-3.5 h-3.5" />
               {upgrading ? 'Applying Templates...' : 'Load Multi-Level Demo BOMs'}
+            </button>
+          )}
+          {editable && (
+            <button type="button" onClick={() => setImportOpen(true)} className={btnSecondary}>
+              <Upload className="w-3.5 h-3.5" />
+              Import Items / BOM
             </button>
           )}
           {editable && (
@@ -1621,6 +1630,12 @@ export function EngineeringModule() {
             : []
         }
         onClose={() => setHistoryTarget(null)}
+      />
+      <DataImportModal
+        open={importOpen}
+        defaultDataset="multiLevelBom"
+        title="Import Items & Multi-Level BOM"
+        onClose={() => setImportOpen(false)}
       />
     </div>
   );

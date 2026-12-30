@@ -47,7 +47,13 @@ export function ProductionModule() {
   const canEditShifts = canManageMaster('shifts');
   const [historyTarget, setHistoryTarget] = useState<Shift | null>(null);
   const [routingWo, setRoutingWo] = useState<WorkOrder | null>(null);
-  const [tab, setTab] = useState<'shopFloor' | 'shifts'>('shopFloor');
+  const [tab, setTab] = useState<'shopFloor' | 'shifts'>(() =>
+    canProduce ? 'shopFloor' : 'shifts',
+  );
+  useEffect(() => {
+    if (tab === 'shopFloor' && !canProduce && canEditShifts) setTab('shifts');
+    else if (tab === 'shifts' && !canEditShifts && canProduce) setTab('shopFloor');
+  }, [tab, canProduce, canEditShifts]);
   const [divisionFilter, setDivisionFilter] = useState<'All' | Division>('All');
   const [saving, setSaving] = useState(false);
 
@@ -243,18 +249,15 @@ export function ProductionModule() {
         )}
       </div>
 
-      {tab === 'shopFloor' && !canProduce && (
-        <ReadOnlyNotice department="Production Shop Floor" ownerLabel="Production Dept Head" />
-      )}
-      {tab === 'shifts' && !canEditShifts && (
-        <ReadOnlyNotice department="Shift Schedules Master" ownerLabel="Shift Schedules" />
-      )}
-
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <ModuleTabs
           tabs={[
-            { key: 'shopFloor', label: 'Shop Floor Execution', count: filteredWOs.length },
-            { key: 'shifts', label: 'Shift Schedules Master', count: shifts.length },
+            ...(canProduce
+              ? [{ key: 'shopFloor', label: 'Shop Floor Execution', count: filteredWOs.length }]
+              : []),
+            ...(canEditShifts
+              ? [{ key: 'shifts', label: 'Shift Schedules Master', count: shifts.length }]
+              : []),
           ]}
           active={tab}
           onChange={(k) => setTab(k as 'shopFloor' | 'shifts')}

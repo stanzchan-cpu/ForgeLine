@@ -54,6 +54,7 @@ import {
 import { FIREBASE_PROJECT_ID } from '../firebase/config';
 import { formatUserFriendlyError } from '../firebase/errors';
 import { DocumentNumberingTab } from './DocumentNumberingTab';
+import { DataImportPanel } from './DataImportPanel';
 import {
   AuditDiffModal,
   btnPrimary,
@@ -186,9 +187,18 @@ export function AdminModule() {
 
   const currencyLabel = activeCompany?.currency || 'USD';
 
-  const [tab, setTab] = useState<'permissions' | 'security' | 'numbering' | 'audit' | 'matrix'>(
-    isRealAdmin ? 'permissions' : 'audit',
+  const showAdminTabs = isRealAdmin && !previewRole;
+  const showAuditTab = showAdminTabs || (hasAnyMasterAccess && !securitySettings.restrictAuditLogsToAdmins);
+  const [tab, setTab] = useState<'permissions' | 'security' | 'numbering' | 'import' | 'audit' | 'matrix'>(
+    showAdminTabs ? 'permissions' : 'import',
   );
+  useEffect(() => {
+    if (!showAdminTabs && (tab === 'permissions' || tab === 'security' || tab === 'numbering')) {
+      setTab(hasAnyMasterAccess ? 'import' : 'matrix');
+    } else if (tab === 'audit' && !showAuditTab) {
+      setTab(hasAnyMasterAccess ? 'import' : 'matrix');
+    }
+  }, [showAdminTabs, showAuditTab, hasAnyMasterAccess, tab]);
   const [auditSearch, setAuditSearch] = useState('');
   const [entityFilter, setEntityFilter] = useState('all');
   const [selectedLog, setSelectedLog] = useState<AuditLogEntry | null>(null);
@@ -696,7 +706,7 @@ export function AdminModule() {
 
       <ModuleTabs
         tabs={[
-          ...(isRealAdmin
+          ...(showAdminTabs
             ? [
                 {
                   key: 'permissions',
@@ -713,12 +723,17 @@ export function AdminModule() {
                 },
               ]
             : []),
-          { key: 'audit', label: 'Audit Log', count: auditLogs.length },
+          ...(showAdminTabs || hasAnyMasterAccess
+            ? [{ key: 'import', label: 'Data Import' }]
+            : []),
+          ...(showAuditTab
+            ? [{ key: 'audit', label: 'Audit Log', count: auditLogs.length }]
+            : []),
           { key: 'matrix', label: 'Ownership Matrix' },
         ]}
         active={tab}
         onChange={(k) =>
-          setTab(k as 'permissions' | 'security' | 'numbering' | 'audit' | 'matrix')
+          setTab(k as 'permissions' | 'security' | 'numbering' | 'import' | 'audit' | 'matrix')
         }
       />
 
@@ -1364,6 +1379,19 @@ export function AdminModule() {
 
       {/* Auto-Running Document Numbering */}
       {tab === 'numbering' && isRealAdmin && <DocumentNumberingTab />}
+
+      {/* Bulk Data Import */}
+      {tab === 'import' && (isRealAdmin || hasAnyMasterAccess) && (
+        <div className="bg-white border border-slate-200 rounded-xl p-6">
+          <div className="mb-5">
+            <h2 className="text-sm font-semibold text-slate-900">Bulk Data Import</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Import Materials, Finished Goods, All Items, Vendors, Customers, Inventory Stock, Work Centers, or Finance Terms from Excel (.xlsx / .xls) or CSV files.
+            </p>
+          </div>
+          <DataImportPanel defaultDataset="materials" />
+        </div>
+      )}
 
       {/* Immutable Audit Log */}
       {tab === 'audit' && (

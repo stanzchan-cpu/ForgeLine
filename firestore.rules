@@ -569,7 +569,8 @@ service cloud.firestore {
 
     function isValidPurchaseRequisition(data) {
       return data.keys().hasAll(['prNumber', 'linkedWoId', 'linkedWoNumber', 'salesOrderNumber', 'itemCode', 'materialName', 'uom', 'requiredQty', 'suggestedOrderQty', 'shortageQty', 'requiredDate', 'suggestedOrderByDate', 'leadTimeDays', 'preferredVendorId', 'preferredVendorName', 'estimatedUnitPrice', 'estimatedTotal', 'currency', 'isUrgent', 'notes', 'requestedBy', 'convertedPoId', 'convertedPoNumber', 'status', 'ownerId', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['prNumber', 'linkedWoId', 'linkedWoNumber', 'salesOrderNumber', 'itemCode', 'materialName', 'uom', 'requiredQty', 'suggestedOrderQty', 'shortageQty', 'requiredDate', 'suggestedOrderByDate', 'leadTimeDays', 'preferredVendorId', 'preferredVendorName', 'estimatedUnitPrice', 'estimatedTotal', 'currency', 'isUrgent', 'notes', 'requestedBy', 'convertedPoId', 'convertedPoNumber', 'status', 'companyId', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['prNumber', 'linkedWoId', 'linkedWoNumber', 'salesOrderNumber', 'itemCode', 'materialName', 'uom', 'requiredQty', 'suggestedOrderQty', 'shortageQty', 'requiredDate', 'suggestedOrderByDate', 'leadTimeDays', 'preferredVendorId', 'preferredVendorName', 'estimatedUnitPrice', 'estimatedTotal', 'currency', 'isUrgent', 'notes', 'requestedBy', 'convertedPoId', 'convertedPoNumber', 'lines', 'status', 'companyId', 'ownerId', 'createdAt', 'updatedAt'])
+        && (!('lines' in data) || (data.lines is list && data.lines.size() <= 50 && (data.lines.size() == 0 || (data.lines[0] is map && 'itemCode' in data.lines[0] && 'materialName' in data.lines[0] && 'suggestedOrderQty' in data.lines[0]))))
         && (!('companyId' in data) || isBoundedString(data.companyId, 0, 128))
         && isBoundedString(data.prNumber, 1, 40)
         && isBoundedString(data.linkedWoId, 0, 128)
@@ -602,7 +603,8 @@ service cloud.firestore {
 
     function isValidPurchaseOrder(data) {
       return data.keys().hasAll(['poNumber', 'vendorId', 'vendorName', 'linkedWoId', 'linkedWoNumber', 'materialDesc', 'quantity', 'unitPrice', 'totalAmount', 'expectedDate', 'status', 'ownerId', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['poNumber', 'vendorId', 'vendorName', 'vendorEmail', 'linkedWoId', 'linkedWoNumber', 'linkedPrId', 'linkedPrNumber', 'itemCode', 'materialDesc', 'quantity', 'unitPrice', 'currency', 'totalAmount', 'expectedDate', 'status', 'submittedBy', 'approvedBy', 'approvedLevel', 'approvedAt', 'rejectionReason', 'ccEmail', 'emailedTo', 'issuedAt', 'notes', 'companyId', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['poNumber', 'vendorId', 'vendorName', 'vendorEmail', 'linkedWoId', 'linkedWoNumber', 'linkedPrId', 'linkedPrNumber', 'itemCode', 'materialDesc', 'quantity', 'unitPrice', 'currency', 'totalAmount', 'expectedDate', 'status', 'submittedBy', 'approvedBy', 'approvedLevel', 'approvedAt', 'rejectionReason', 'ccEmail', 'emailedTo', 'issuedAt', 'notes', 'grnRef', 'receivedDate', 'grnNotes', 'earlyDelivery', 'lines', 'companyId', 'ownerId', 'createdAt', 'updatedAt'])
+        && (!('lines' in data) || (data.lines is list && data.lines.size() <= 50 && (data.lines.size() == 0 || (data.lines[0] is map && 'itemCode' in data.lines[0] && 'materialDesc' in data.lines[0] && 'quantity' in data.lines[0]))))
         && (!('companyId' in data) || isBoundedString(data.companyId, 0, 128))
         && isBoundedString(data.poNumber, 1, 40)
         && isValidId(data.vendorId)
@@ -629,6 +631,10 @@ service cloud.firestore {
         && (!('emailedTo' in data) || isBoundedString(data.emailedTo, 0, 180))
         && (!('issuedAt' in data) || isBoundedString(data.issuedAt, 0, 40))
         && (!('notes' in data) || isBoundedString(data.notes, 0, 400))
+        && (!('grnRef' in data) || isBoundedString(data.grnRef, 0, 60))
+        && (!('receivedDate' in data) || isBoundedString(data.receivedDate, 0, 32))
+        && (!('grnNotes' in data) || isBoundedString(data.grnNotes, 0, 300))
+        && (!('earlyDelivery' in data) || data.earlyDelivery is bool)
         && isValidId(data.ownerId)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -738,7 +744,7 @@ service cloud.firestore {
     function canBumpDocumentSequence(docType) {
       return (docType == 'salesOrder' && inDepartment('Sales'))
         || (docType == 'workOrder' && inDepartment('Planning'))
-        || (docType == 'purchaseRequisition' && inDepartment('Planning'))
+        || (docType == 'purchaseRequisition' && isActiveUser())
         || (docType == 'purchaseOrder' && inDepartment('Purchasing'))
         || (docType == 'shipment' && inDepartment('Logistics'))
         || (docType == 'invoice' && inDepartment('Finance'))
@@ -1230,7 +1236,7 @@ service cloud.firestore {
         && incoming().ownerId == request.auth.uid
         && incoming().status == 'Pending PO'
         && validCreateTimestamps(incoming())
-        && (isAdmin() || inDepartment('Planning'));
+        && isActiveUser();
       allow update: if isSignedIn()
         && isProvisionedLocalOrVerified()
         && isValidId(prId)
@@ -1243,9 +1249,9 @@ service cloud.firestore {
           isAdmin()
           || (
             existing().status == 'Pending PO'
-            && inDepartment('Planning')
+            && (inDepartment('Planning') || (isActiveUser() && existing().ownerId == request.auth.uid))
             && incoming().status in ['Pending PO', 'Cancelled']
-            && incoming().diff(existing()).affectedKeys().hasOnly(['suggestedOrderQty', 'requiredDate', 'leadTimeDays', 'suggestedOrderByDate', 'preferredVendorId', 'preferredVendorName', 'estimatedUnitPrice', 'estimatedTotal', 'currency', 'isUrgent', 'status', 'notes', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['itemCode', 'materialName', 'uom', 'requiredQty', 'suggestedOrderQty', 'shortageQty', 'requiredDate', 'leadTimeDays', 'suggestedOrderByDate', 'preferredVendorId', 'preferredVendorName', 'estimatedUnitPrice', 'estimatedTotal', 'currency', 'isUrgent', 'status', 'notes', 'lines', 'updatedAt'])
           )
           || (
             existing().status == 'Pending PO'
@@ -1255,7 +1261,7 @@ service cloud.firestore {
           )
         );
       allow delete: if isValidId(prId) && canAccessRecordData(existing()) && (
-        isAdmin() || (inDepartment('Planning') && existing().status == 'Pending PO')
+        isAdmin() || ((inDepartment('Planning') || (isActiveUser() && existing().ownerId == request.auth.uid)) && existing().status == 'Pending PO')
       );
     }
 
@@ -1303,7 +1309,7 @@ service cloud.firestore {
                   incoming().status in ['Draft', 'Pending Approval']
                   || (!poApprovalRequired() && incoming().status in ['Approved', 'Issued'])
                 )
-                && incoming().diff(existing()).affectedKeys().hasOnly(['vendorId', 'vendorName', 'vendorEmail', 'linkedWoId', 'linkedWoNumber', 'linkedPrId', 'linkedPrNumber', 'itemCode', 'materialDesc', 'quantity', 'unitPrice', 'currency', 'totalAmount', 'expectedDate', 'status', 'submittedBy', 'rejectionReason', 'notes', 'updatedAt'])
+                && incoming().diff(existing()).affectedKeys().hasOnly(['vendorId', 'vendorName', 'vendorEmail', 'linkedWoId', 'linkedWoNumber', 'linkedPrId', 'linkedPrNumber', 'itemCode', 'materialDesc', 'quantity', 'unitPrice', 'currency', 'totalAmount', 'expectedDate', 'status', 'submittedBy', 'rejectionReason', 'notes', 'lines', 'updatedAt'])
               )
               || (
                 existing().status == 'Pending Approval'
@@ -1319,10 +1325,10 @@ service cloud.firestore {
                 && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'ccEmail', 'emailedTo', 'issuedAt', 'updatedAt'])
               )
               || (
-                existing().status in ['Issued', 'Partially Received']
+                existing().status in ['Approved', 'Issued', 'Partially Received']
                 && inDepartment('Logistics')
                 && incoming().status in ['Partially Received', 'Received']
-                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'lines', 'grnRef', 'receivedDate', 'grnNotes', 'earlyDelivery', 'updatedAt'])
               )
             )
           )

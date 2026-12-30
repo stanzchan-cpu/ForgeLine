@@ -12,6 +12,7 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
+  Upload,
 } from 'lucide-react';
 import { generateDocId, useErp } from '../context/ErpContext';
 import { downloadCsv } from '../utils/exportCsv';
@@ -29,6 +30,7 @@ import {
   type SalesOrderStatus,
 } from '../types/erp';
 import { formatUserFriendlyError } from '../firebase/errors';
+import { DataImportModal } from './DataImportPanel';
 import {
   AuditDiffModal,
   btnPrimary,
@@ -74,7 +76,14 @@ export function SalesModule() {
   const canEditCustomers = canManageMaster('customers');
   const isApprover = isRealAdmin && !previewRole;
   const [historyTarget, setHistoryTarget] = useState<Customer | null>(null);
-  const [tab, setTab] = useState<'orders' | 'customers'>('orders');
+  const [importOpen, setImportOpen] = useState(false);
+  const [tab, setTab] = useState<'orders' | 'customers'>(() =>
+    canOrder ? 'orders' : 'customers',
+  );
+  useEffect(() => {
+    if (tab === 'orders' && !canOrder && canEditCustomers) setTab('customers');
+    else if (tab === 'customers' && !canEditCustomers && canOrder) setTab('orders');
+  }, [tab, canOrder, canEditCustomers]);
   const [search, setSearch] = useState('');
   const [divisionFilter, setDivisionFilter] = useState<'All' | Division>('All');
 
@@ -458,6 +467,12 @@ export function SalesModule() {
               Export CSV
             </button>
           )}
+          {tab === 'customers' && canEditCustomers && (
+            <button type="button" onClick={() => setImportOpen(true)} className={btnSecondary}>
+              <Upload className="w-3.5 h-3.5" />
+              Import
+            </button>
+          )}
           {(tab === 'orders' ? canOrder : canEditCustomers) && (
             <button
               type="button"
@@ -471,18 +486,15 @@ export function SalesModule() {
         </div>
       </div>
 
-      {tab === 'orders' && !canOrder && (
-        <ReadOnlyNotice department="Sales Orders" ownerLabel="Sales Dept Head" />
-      )}
-      {tab === 'customers' && !canEditCustomers && (
-        <ReadOnlyNotice department="Customers Master" ownerLabel="Customers Master" />
-      )}
-
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
         <ModuleTabs
           tabs={[
-            { key: 'orders', label: 'Quotations & Orders', count: salesOrders.length },
-            { key: 'customers', label: 'Customers Master', count: customers.length },
+            ...(canOrder
+              ? [{ key: 'orders', label: 'Quotations & Orders', count: salesOrders.length }]
+              : []),
+            ...(canEditCustomers
+              ? [{ key: 'customers', label: 'Customers Master', count: customers.length }]
+              : []),
           ]}
           active={tab}
           onChange={(k) => setTab(k as 'orders' | 'customers')}
@@ -1230,6 +1242,12 @@ export function SalesModule() {
         title={historyTarget ? `Audit History — ${historyTarget.companyName}` : ''}
         logs={historyTarget ? auditLogs.filter((l) => l.entityType === 'customers' && l.recordId === historyTarget.id) : []}
         onClose={() => setHistoryTarget(null)}
+      />
+      <DataImportModal
+        open={importOpen}
+        defaultDataset="customers"
+        lockDataset
+        onClose={() => setImportOpen(false)}
       />
     </div>
   );

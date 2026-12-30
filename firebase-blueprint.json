@@ -391,6 +391,10 @@
         "requestedBy": { "type": "string", "maxLength": 120 },
         "convertedPoId": { "type": "string", "maxLength": 128 },
         "convertedPoNumber": { "type": "string", "maxLength": 40 },
+        "lines": {
+          "type": "array",
+          "description": "Up to 50 PR line items (itemCode, materialName, uom, requiredQty, suggestedOrderQty, shortageQty, estimatedUnitPrice, lineTotal, notes)."
+        },
         "status": {
           "type": "string",
           "enum": ["Pending PO", "Converted to PO", "Cancelled"]
@@ -435,6 +439,14 @@
         "emailedTo": { "type": "string", "maxLength": 180 },
         "issuedAt": { "type": "string", "maxLength": 40 },
         "notes": { "type": "string", "maxLength": 400 },
+        "grnRef": { "type": "string", "maxLength": 60 },
+        "receivedDate": { "type": "string", "maxLength": 32 },
+        "grnNotes": { "type": "string", "maxLength": 300 },
+        "earlyDelivery": { "type": "boolean" },
+        "lines": {
+          "type": "array",
+          "description": "Up to 50 PO line items (itemCode, materialDesc, uom, quantity, unitPrice, lineTotal, notes)."
+        },
         "companyId": { "type": "string", "maxLength": 128 },
         "ownerId": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },

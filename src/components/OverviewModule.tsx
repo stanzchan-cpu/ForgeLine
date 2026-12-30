@@ -67,6 +67,7 @@ export function OverviewModule({
     runSampleSeed,
     loadingData,
     isModuleEnabled,
+    canAccessModule,
     activeDivisions,
     canExportCsv,
   } = useErp();
@@ -253,7 +254,7 @@ export function OverviewModule({
         module: 'finance',
       });
     }
-    return items.slice(0, 6);
+    return items.filter((item) => canAccessModule(item.module)).slice(0, 6);
   }, [
     customers,
     vendors,
@@ -265,6 +266,7 @@ export function OverviewModule({
     metrics.lowStockCount,
     metrics.qaWOs,
     metrics.outstandingAR,
+    canAccessModule,
   ]);
 
   const divisionData = useMemo(() => {
@@ -365,7 +367,7 @@ export function OverviewModule({
               {seeding ? 'Loading Sample Data...' : 'Load Sample Data'}
             </button>
           )}
-          {isModuleEnabled('logistics') && (
+          {canAccessModule('kastam') && isModuleEnabled('logistics') && (
             <button
               type="button"
               onClick={() => onNavigate('kastam')}
@@ -377,12 +379,28 @@ export function OverviewModule({
           )}
           <button
             type="button"
-            onClick={() => onNavigate('sales')}
-            className={isSeeded || !isRealAdmin ? btnPrimary : btnSecondary}
+            onClick={() => onNavigate('reports')}
+            className={btnSecondary}
           >
-            Manage Sales Orders
-            <ArrowRight className="w-3.5 h-3.5" />
+            Reports
           </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('requests')}
+            className={canAccessModule('sales') ? btnSecondary : btnPrimary}
+          >
+            Raise PR
+          </button>
+          {canAccessModule('sales') && (
+            <button
+              type="button"
+              onClick={() => onNavigate('sales')}
+              className={isSeeded || !isRealAdmin ? btnPrimary : btnSecondary}
+            >
+              Manage Sales Orders
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -392,27 +410,27 @@ export function OverviewModule({
           label="Order Book Value"
           value={formatCurrency(metrics.activeSOValue)}
           meta={`${metrics.activeSOCount} active sales orders`}
-          onClick={() => onNavigate('sales')}
+          onClick={canAccessModule('sales') ? () => onNavigate('sales') : undefined}
         />
         <KpiBlock
           label="Active Work Orders"
           value={String(metrics.activeWOs)}
           meta={`${metrics.lowStockCount} inventory items low/out`}
           tone={metrics.lowStockCount > 0 ? 'warning' : 'neutral'}
-          onClick={() => onNavigate('planning')}
+          onClick={canAccessModule('planning') ? () => onNavigate('planning') : undefined}
         />
         <KpiBlock
           label="Open Purchase Spend"
           value={formatCurrency(metrics.openPOValue)}
           meta={`${metrics.pendingGrn} POs awaiting receipt`}
-          onClick={() => onNavigate('purchasing')}
+          onClick={canAccessModule('purchasing') ? () => onNavigate('purchasing') : undefined}
         />
         <KpiBlock
           label="Cash Collected"
           value={formatCurrency(metrics.collectedCash)}
           meta={`${formatCurrency(metrics.outstandingAR)} receivable open`}
           tone={metrics.outstandingAR > 0 ? 'warning' : 'positive'}
-          onClick={() => onNavigate('finance')}
+          onClick={canAccessModule('finance') ? () => onNavigate('finance') : undefined}
         />
       </div>
 
@@ -647,28 +665,41 @@ export function OverviewModule({
               </div>
             </dl>
           </div>
-          <div className="pt-4 mt-2 border-t border-slate-100 flex items-center justify-between text-xs">
+          <div className="pt-4 mt-2 border-t border-slate-100 flex flex-wrap items-center gap-4 justify-between text-xs">
+            {canAccessModule('engineering') && (
+              <button
+                type="button"
+                onClick={() => onNavigate('engineering')}
+                className="font-medium text-[#1D4ED8] hover:underline cursor-pointer"
+              >
+                BOM Explorer
+              </button>
+            )}
+            {canAccessModule('purchasing') && (
+              <button
+                type="button"
+                onClick={() => onNavigate('purchasing')}
+                className="font-medium text-[#1D4ED8] hover:underline cursor-pointer"
+              >
+                Material Sourcing
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => onNavigate('engineering')}
+              onClick={() => onNavigate('reports')}
               className="font-medium text-[#1D4ED8] hover:underline cursor-pointer"
             >
-              BOM Explorer
+              Custom Reports
             </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('purchasing')}
-              className="font-medium text-[#1D4ED8] hover:underline cursor-pointer"
-            >
-              Material Sourcing
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('admin')}
-              className="font-medium text-[#1D4ED8] hover:underline cursor-pointer"
-            >
-              Access Matrix
-            </button>
+            {canAccessModule('admin') && (
+              <button
+                type="button"
+                onClick={() => onNavigate('admin')}
+                className="font-medium text-[#1D4ED8] hover:underline cursor-pointer"
+              >
+                Access Matrix
+              </button>
+            )}
           </div>
         </div>
       </div>

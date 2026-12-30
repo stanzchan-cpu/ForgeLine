@@ -73,6 +73,7 @@ import {
   type Invoice,
   type MasterPermissionKey,
   type MasterPermissions,
+  type ModuleKey,
   type MaterialPriceQuote,
   type PurchaseOrder,
   type PurchaseRequisition,
@@ -294,6 +295,7 @@ interface ErpContextValue {
   canApproveDept: (ownerRole: UserRole) => boolean;
   canApprovePoAmount: (amount: number) => boolean;
   canManageMaster: (key: MasterPermissionKey) => boolean;
+  canAccessModule: (key: ModuleKey) => boolean;
   hasAnyMasterAccess: boolean;
   createRecord: <T extends Record<string, unknown>>(
     collectionName: string,
@@ -746,6 +748,40 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     }
     return hasAnyRealMasterAccess;
   }, [isRealAdmin, previewRole, hasAnyRealMasterAccess]);
+
+  const canAccessModule = useCallback(
+    (key: ModuleKey): boolean => {
+      switch (key) {
+        case 'overview':
+        case 'requests':
+        case 'reports':
+          return true;
+        case 'sales':
+          return isModuleEnabled('sales') && (canManage('sales_head') || canManageMaster('customers'));
+        case 'engineering':
+          return isModuleEnabled('engineering') && (canManage('engineering_head') || canManageMaster('boms'));
+        case 'planning':
+          return isModuleEnabled('planning') && (canManage('planning_head') || canManageMaster('workCenters'));
+        case 'purchasing':
+          return isModuleEnabled('purchasing') && (canManage('purchasing_head') || canManageMaster('vendors'));
+        case 'production':
+          return isModuleEnabled('production') && (canManage('production_head') || canManageMaster('shifts'));
+        case 'logistics':
+          return isModuleEnabled('logistics') && (canManage('logistics_head') || canManageMaster('inventory'));
+        case 'kastam':
+          return isModuleEnabled('logistics') && (canManage('logistics_head') || canManage('finance_head'));
+        case 'finance':
+          return isModuleEnabled('finance') && (canManage('finance_head') || canManageMaster('financeTerms'));
+        case 'companies':
+          return Boolean(isRealAdmin && !previewRole);
+        case 'admin':
+          return Boolean((isRealAdmin && !previewRole) || hasAnyMasterAccess);
+        default:
+          return false;
+      }
+    },
+    [isModuleEnabled, canManage, canManageMaster, isRealAdmin, previewRole, hasAnyMasterAccess],
+  );
 
   const writeAuditLog = useCallback(
     async (
@@ -2597,6 +2633,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     canApproveDept,
     canApprovePoAmount,
     canManageMaster,
+    canAccessModule,
     hasAnyMasterAccess,
     createRecord,
     updateRecord,

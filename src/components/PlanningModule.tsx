@@ -1,10 +1,15 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Plus, Pencil, Trash2, CalendarCheck, Search, History, GitBranch, AlertTriangle, ClipboardList, ArrowRight } from 'lucide-react';
 import { generateDocId, useErp } from '../context/ErpContext';
 import {
+  getBuyItemCategory,
+  getPrLines,
   isBuyItemType,
+  summarizePrDescription,
   type CompanyCurrency,
   type Division,
+  type PurchaseRequisition,
+  type PurchaseRequisitionLine,
   type SalesOrder,
   type WorkCenter,
   type WorkOrder,
@@ -67,32 +72,49 @@ export function PlanningModule({ onOpenEngineering }: { onOpenEngineering?: () =
   const canEditBoms = canManageMaster('boms');
   const [historyTarget, setHistoryTarget] = useState<WorkCenter | null>(null);
   const [explosionWo, setExplosionWo] = useState<WorkOrder | null>(null);
-  const [tab, setTab] = useState<'workOrders' | 'mrp' | 'workCenters'>('workOrders');
+  const [tab, setTab] = useState<'workOrders' | 'mrp' | 'workCenters'>(() =>
+    canPlan ? 'workOrders' : 'workCenters',
+  );
+  useEffect(() => {
+    if ((tab === 'workOrders' || tab === 'mrp') && !canPlan && canEditWorkCenters) {
+      setTab('workCenters');
+    } else if (tab === 'workCenters' && !canEditWorkCenters && canPlan) {
+      setTab('workOrders');
+    }
+  }, [tab, canPlan, canEditWorkCenters]);
   const [search, setSearch] = useState('');
   const [saving, setSaving] = useState(false);
 
-  // Raise PR Modal
+  // Raise / Edit PR Modal
+  const makeBlankPrLine = (lineNo: number): PurchaseRequisitionLine => ({
+    id: generateDocId('prl'),
+    lineNo,
+    itemCode: '',
+    materialName: '',
+    uom: 'PCS',
+    requiredQty: 0,
+    suggestedOrderQty: 1,
+    shortageQty: 0,
+    estimatedUnitPrice: 0,
+    lineTotal: 0,
+  });
+
   const [prModalOpen, setPrModalOpen] = useState(false);
+  const [editingPr, setEditingPr] = useState<PurchaseRequisition | null>(null);
   const [prPromptSource, setPrPromptSource] = useState<MaterialDemandPromptRow | null>(null);
   const [prForm, setPrForm] = useState({
     prNumber: '',
     linkedWoId: '',
     linkedWoNumber: '',
     salesOrderNumber: '',
-    itemCode: '',
-    materialName: '',
-    uom: 'PCS',
-    requiredQty: 0,
-    shortageQty: 0,
-    suggestedOrderQty: 1,
     requiredDate: '',
     leadTimeDays: 7,
     preferredVendorId: '',
     preferredVendorName: '',
-    estimatedUnitPrice: 0,
     currency: (activeCompany?.currency || 'USD') as CompanyCurrency,
     isUrgent: false,
     notes: '',
+    lines: [makeBlankPrLine(1)] as PurchaseRequisitionLine[],
   });
 
   // Work Order Modal
@@ -208,109 +230,222 @@ export function PlanningModule({ onOpenEngineering }: { onOpenEngineering?: () =
     return [...purchaseRequisitions]
       .filter((pr) => {
         if (!q) return true;
+        const lines = getPrLines(pr);
         return (
           pr.prNumber.toLowerCase().includes(q) ||
           pr.itemCode.toLowerCase().includes(q) ||
           pr.materialName.toLowerCase().includes(q) ||
           pr.linkedWoNumber.toLowerCase().includes(q) ||
-          pr.preferredVendorName.toLowerCase().includes(q)
+          pr.preferredVendorName.toLowerCase().includes(q) ||
+          lines.some(
+            (l) =>
+              l.itemCode.toLowerCase().includes(q) ||
+              l.materialName.toLowerCase().includes(q) ||
+              (l.notes || '').toLowerCase().includes(q),
+          )
         );
       })
       .sort((a, b) => a.suggestedOrderByDate.localeCompare(b.suggestedOrderByDate));
   }, [purchaseRequisitions, search]);
 
-  const matchedPrBom = useMemo(
-    () => findEngineeringItemByCode(prForm.itemCode, boms),
-    [prForm.itemCode, boms],
+  const allPrLinesValid = useMemo(
+    () =>
+      prForm.lines.length > 0 &&
+      prForm.lines.every((l) => Boolean(findEngineeringItemByCode(l.itemCode, boms))),
+    [prForm.lines, boms],
   );
-  const isPrBuyItem = Boolean(matchedPrBom && isBuyItemType(inferItemType(matchedPrBom)));
+
+  const prEstimatedTotal = useMemo(
+    () =>
+      Math.round(
+        prForm.lines.reduce(
+          (sum, l) =>
+            sum +
+            Math.max(0, Number(l.suggestedOrderQty) || 0) *
+              Math.max(0, Number(l.estimatedUnitPrice) || 0),
+          0,
+        ) * 100,
+      ) / 100,
+    [prForm.lines],
+  );
+
+  const updatePrLine = (
+    id: string,
+    patch: Partial<PurchaseRequisitionLine>,
+  ) => {
+    setPrForm((prev) => ({
+      ...prev,
+      lines: prev.lines.map((line) => {
+        if (line.id !== id) return line;
+        const next = { ...line, ...patch };
+        next.lineTotal =
+          Math.round(
+            Math.max(0, Number(next.suggestedOrderQty) || 0) *
+              Math.max(0, Number(next.estimatedUnitPrice) || 0) *
+              100,
+          ) / 100;
+        return next;
+      }),
+    }));
+  };
+
+  const addPrLine = () => {
+    setPrForm((prev) => {
+      if (prev.lines.length >= 50) return prev;
+      return {
+        ...prev,
+        lines: [...prev.lines, makeBlankPrLine(prev.lines.length + 1)],
+      };
+    });
+  };
+
+  const removePrLine = (id: string) => {
+    setPrForm((prev) => {
+      if (prev.lines.length <= 1) return prev;
+      return {
+        ...prev,
+        lines: prev.lines
+          .filter((l) => l.id !== id)
+          .map((l, idx) => ({ ...l, lineNo: idx + 1 })),
+      };
+    });
+  };
 
   const openManualPr = () => {
     const defaultReqDate = new Date();
     defaultReqDate.setDate(defaultReqDate.getDate() + 14);
+    setEditingPr(null);
     setPrPromptSource(null);
     setPrForm({
       prNumber: previewNextDocumentNumber('purchaseRequisition').number,
       linkedWoId: '',
       linkedWoNumber: '',
       salesOrderNumber: '',
-      itemCode: '',
-      materialName: '',
-      uom: 'PCS',
-      requiredQty: 0,
-      shortageQty: 0,
-      suggestedOrderQty: 1,
       requiredDate: defaultReqDate.toISOString().slice(0, 10),
       leadTimeDays: 7,
       preferredVendorId: '',
       preferredVendorName: '',
-      estimatedUnitPrice: 0,
       currency: (activeCompany?.currency || 'USD') as CompanyCurrency,
       isUrgent: false,
       notes: '',
+      lines: [makeBlankPrLine(1)],
     });
     setPrModalOpen(true);
   };
 
   const openRaisePr = (row: MaterialDemandPromptRow) => {
     const matched = findEngineeringItemByCode(row.itemCode, boms);
+    setEditingPr(null);
     setPrPromptSource(row);
     setPrForm({
       prNumber: previewNextDocumentNumber('purchaseRequisition').number,
       linkedWoId: row.earliestWoId,
       linkedWoNumber: row.earliestWoNumber,
       salesOrderNumber: row.earliestSoNumber,
-      itemCode: matched ? matched.itemCode : row.itemCode,
-      materialName: matched ? matched.partName : '',
-      uom: row.uom,
-      requiredQty: row.totalRequiredQty,
-      shortageQty: row.shortageQty,
-      suggestedOrderQty: row.suggestedOrderQty,
       requiredDate: row.requiredDate,
       leadTimeDays: row.leadTimeDays,
       preferredVendorId: row.preferredVendorId,
       preferredVendorName: row.preferredVendorName,
-      estimatedUnitPrice: row.estimatedUnitPrice,
       currency: row.currency,
       isUrgent: row.urgency === 'Overdue' || row.urgency === 'Order Today',
       notes: `Auto-prompted for ${row.linkedWoNumbers.join(', ')} (Required ${row.requiredDate} − ${row.leadTimeDays}d lead time).`,
+      lines: [
+        {
+          id: generateDocId('prl'),
+          lineNo: 1,
+          itemCode: matched ? matched.itemCode : row.itemCode,
+          materialName: matched ? matched.partName : '',
+          uom: row.uom || 'PCS',
+          requiredQty: row.totalRequiredQty,
+          shortageQty: row.shortageQty,
+          suggestedOrderQty: row.suggestedOrderQty,
+          estimatedUnitPrice: row.estimatedUnitPrice,
+          lineTotal: Math.round(row.suggestedOrderQty * row.estimatedUnitPrice * 100) / 100,
+        },
+      ],
+    });
+    setPrModalOpen(true);
+  };
+
+  const openEditPr = (pr: PurchaseRequisition) => {
+    setEditingPr(pr);
+    setPrPromptSource(null);
+    setPrForm({
+      prNumber: pr.prNumber,
+      linkedWoId: pr.linkedWoId || '',
+      linkedWoNumber: pr.linkedWoNumber || '',
+      salesOrderNumber: pr.salesOrderNumber || '',
+      requiredDate: pr.requiredDate,
+      leadTimeDays: pr.leadTimeDays,
+      preferredVendorId: pr.preferredVendorId || '',
+      preferredVendorName: pr.preferredVendorName || '',
+      currency: pr.currency || (activeCompany?.currency || 'USD'),
+      isUrgent: Boolean(pr.isUrgent),
+      notes: pr.notes || '',
+      lines: getPrLines(pr).map((l, idx) => ({ ...l, lineNo: idx + 1 })),
     });
     setPrModalOpen(true);
   };
 
   const savePr = async (e: React.FormEvent) => {
     e.preventDefault();
-    const verifiedBom = findEngineeringItemByCode(prForm.itemCode, boms);
-    if (!verifiedBom) {
-      notify(
-        'error',
-        `Material code "${prForm.itemCode.trim() || '(blank)'}" does not exist in Engineering Items. Ask the Engineering Admin to create it first.`,
-      );
+    if (prForm.lines.length === 0) {
+      notify('error', 'Add at least one PR line item.');
       return;
     }
+    const normalizedLines: PurchaseRequisitionLine[] = [];
+    for (let i = 0; i < prForm.lines.length; i += 1) {
+      const line = prForm.lines[i];
+      const verifiedBom = findEngineeringItemByCode(line.itemCode, boms);
+      if (!verifiedBom) {
+        notify(
+          'error',
+          `Line ${i + 1}: Material code "${line.itemCode.trim() || '(blank)'}" does not exist in Engineering Items. Ask the Engineering Admin to create it first.`,
+        );
+        return;
+      }
+      const verifiedIsBuy = isBuyItemType(inferItemType(verifiedBom));
+      const qty = Math.max(1, Math.ceil(Number(line.suggestedOrderQty) || 1));
+      const unitPrice = Math.max(0, Number(line.estimatedUnitPrice) || 0);
+      const finalName = verifiedIsBuy
+        ? (line.materialName.trim() || verifiedBom.partName.trim()).slice(0, 160)
+        : verifiedBom.partName.trim().slice(0, 160);
+      normalizedLines.push({
+        id: line.id || generateDocId('prl'),
+        lineNo: i + 1,
+        itemCode: verifiedBom.itemCode.trim().slice(0, 40),
+        materialName: finalName,
+        uom: (line.uom || 'PCS').trim().slice(0, 16) || 'PCS',
+        requiredQty: Math.max(0, Number(line.requiredQty) || 0),
+        suggestedOrderQty: qty,
+        shortageQty: Math.max(0, Number(line.shortageQty) || 0),
+        estimatedUnitPrice: unitPrice,
+        lineTotal: Math.round(qty * unitPrice * 100) / 100,
+        ...(line.notes?.trim() ? { notes: line.notes.trim().slice(0, 240) } : {}),
+      });
+    }
+
     setSaving(true);
     try {
-      const qty = Math.max(1, Math.ceil(Number(prForm.suggestedOrderQty) || 1));
-      const unitPrice = Math.max(0, Number(prForm.estimatedUnitPrice) || 0);
+      const firstLine = normalizedLines[0];
+      const totalRequiredQty =
+        Math.round(normalizedLines.reduce((s, l) => s + l.requiredQty, 0) * 100) / 100;
+      const totalShortageQty =
+        Math.round(normalizedLines.reduce((s, l) => s + l.shortageQty, 0) * 100) / 100;
+      const totalOrderQty = normalizedLines.reduce((s, l) => s + l.suggestedOrderQty, 0);
+      const estimatedTotal =
+        Math.round(normalizedLines.reduce((s, l) => s + l.lineTotal, 0) * 100) / 100;
       const leadDays = Math.max(0, Math.ceil(Number(prForm.leadTimeDays) || 0));
       const orderBy = subtractDaysIso(prForm.requiredDate, leadDays);
       const selectedVendor = vendors.find((v) => v.id === prForm.preferredVendorId);
-      const finalPrNumber = await consumeDocumentNumber('purchaseRequisition', prForm.prNumber);
-      const verifiedIsBuy = isBuyItemType(inferItemType(verifiedBom));
-      const finalMaterialName = verifiedIsBuy
-        ? (prForm.materialName.trim() || verifiedBom.partName.trim()).slice(0, 160)
-        : verifiedBom.partName.trim().slice(0, 160);
-      await createRecord('purchaseRequisitions', generateDocId('pr'), {
-        prNumber: finalPrNumber.trim().slice(0, 40),
-        linkedWoId: prForm.linkedWoId.trim().slice(0, 128),
-        linkedWoNumber: prForm.linkedWoNumber.trim().slice(0, 40),
-        salesOrderNumber: prForm.salesOrderNumber.trim().slice(0, 40),
-        itemCode: verifiedBom.itemCode.trim().slice(0, 40),
-        materialName: finalMaterialName,
-        uom: prForm.uom.trim().slice(0, 16) || 'PCS',
-        requiredQty: Math.max(0, Number(prForm.requiredQty) || 0),
-        suggestedOrderQty: qty,
-        shortageQty: Math.max(0, Number(prForm.shortageQty) || 0),
+
+      const commonPayload = {
+        itemCode: firstLine.itemCode,
+        materialName: summarizePrDescription(normalizedLines),
+        uom: normalizedLines.length === 1 ? firstLine.uom : 'LINES',
+        requiredQty: totalRequiredQty,
+        suggestedOrderQty: Math.max(1, totalOrderQty),
+        shortageQty: totalShortageQty,
         requiredDate: prForm.requiredDate.trim().slice(0, 32),
         suggestedOrderByDate: orderBy.slice(0, 32),
         leadTimeDays: leadDays,
@@ -320,18 +455,37 @@ export function PlanningModule({ onOpenEngineering }: { onOpenEngineering?: () =
           prForm.preferredVendorName ||
           'Unassigned Supplier'
         ).slice(0, 140),
-        estimatedUnitPrice: unitPrice,
-        estimatedTotal: Math.round(qty * unitPrice * 100) / 100,
+        estimatedUnitPrice: firstLine.estimatedUnitPrice,
+        estimatedTotal,
         currency: prForm.currency,
         isUrgent: Boolean(prForm.isUrgent),
         notes: prForm.notes.trim().slice(0, 400),
-        requestedBy: (profile?.displayName || 'Planner').slice(0, 120),
-        convertedPoId: '',
-        convertedPoNumber: '',
-        status: 'Pending PO',
-      });
-      notify('success', `Raised ${finalPrNumber}. Purchasing has been prompted to convert it to a PO.`);
+        lines: normalizedLines,
+      };
+
+      if (editingPr) {
+        await updateRecord('purchaseRequisitions', editingPr.id, commonPayload);
+        notify('success', `Updated ${editingPr.prNumber} (${normalizedLines.length} line${normalizedLines.length === 1 ? '' : 's'}).`);
+      } else {
+        const finalPrNumber = await consumeDocumentNumber('purchaseRequisition', prForm.prNumber);
+        await createRecord('purchaseRequisitions', generateDocId('pr'), {
+          prNumber: finalPrNumber.trim().slice(0, 40),
+          linkedWoId: prForm.linkedWoId.trim().slice(0, 128),
+          linkedWoNumber: prForm.linkedWoNumber.trim().slice(0, 40),
+          salesOrderNumber: prForm.salesOrderNumber.trim().slice(0, 40),
+          ...commonPayload,
+          requestedBy: (profile?.displayName || 'Planner').slice(0, 120),
+          convertedPoId: '',
+          convertedPoNumber: '',
+          status: 'Pending PO',
+        });
+        notify(
+          'success',
+          `Raised ${finalPrNumber} (${normalizedLines.length} line${normalizedLines.length === 1 ? '' : 's'}). Purchasing has been prompted to convert it to a PO.`,
+        );
+      }
       setPrModalOpen(false);
+      setEditingPr(null);
     } catch (err) {
       notify('error', formatUserFriendlyError(err));
     } finally {
@@ -562,13 +716,6 @@ export function PlanningModule({ onOpenEngineering }: { onOpenEngineering?: () =
         )}
       </div>
 
-      {(tab === 'workOrders' || tab === 'mrp') && !canPlan && (
-        <ReadOnlyNotice department="Planning Work Orders & PRs" ownerLabel="Planning Department" />
-      )}
-      {tab === 'workCenters' && !canEditWorkCenters && (
-        <ReadOnlyNotice department="Work Centers Master" ownerLabel="Work Centers" />
-      )}
-
       {/* Material Demand PR Prompt Banner on Work Orders tab */}
       {demandPrompts.length > 0 && tab === 'workOrders' && (
         <div
@@ -663,13 +810,22 @@ export function PlanningModule({ onOpenEngineering }: { onOpenEngineering?: () =
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <ModuleTabs
           tabs={[
-            { key: 'workOrders', label: 'Work Orders', count: workOrders.length },
-            {
-              key: 'mrp',
-              label: 'Material Demand & PRs',
-              count: demandPrompts.length > 0 ? demandPrompts.length : purchaseRequisitions.length,
-            },
-            { key: 'workCenters', label: 'Work Centers Master', count: workCenters.length },
+            ...(canPlan
+              ? [
+                  { key: 'workOrders', label: 'Work Orders', count: workOrders.length },
+                  {
+                    key: 'mrp',
+                    label: 'Material Demand & PRs',
+                    count:
+                      demandPrompts.length > 0
+                        ? demandPrompts.length
+                        : purchaseRequisitions.length,
+                  },
+                ]
+              : []),
+            ...(canEditWorkCenters
+              ? [{ key: 'workCenters', label: 'Work Centers Master', count: workCenters.length }]
+              : []),
           ]}
           active={tab}
           onChange={(k) => setTab(k as 'workOrders' | 'mrp' | 'workCenters')}
@@ -954,33 +1110,63 @@ export function PlanningModule({ onOpenEngineering }: { onOpenEngineering?: () =
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-xs">
-                    {filteredPRs.map((pr) => (
+                    {filteredPRs.map((pr) => {
+                      const lines = getPrLines(pr);
+                      return (
                       <tr key={pr.id} className="hover:bg-slate-50 transition-colors">
-                        <td className="py-3 px-4 font-mono font-medium text-slate-900 whitespace-nowrap">
+                        <td className="py-3 px-4 font-mono font-medium text-slate-900 whitespace-nowrap align-top">
                           {pr.prNumber}
+                          {lines.length > 1 && (
+                            <span className="block text-[10px] font-sans font-medium text-blue-700 mt-0.5">
+                              {lines.length} lines
+                            </span>
+                          )}
                           {pr.isUrgent && (
                             <span className="block text-[10px] font-sans font-semibold text-red-700">
                               Urgent
                             </span>
                           )}
                         </td>
-                        <td className="py-3 px-3">
-                          <div className="font-medium text-slate-900">{pr.materialName}</div>
-                          <div className="text-[11px] text-slate-500 font-mono">
-                            {pr.itemCode} · {pr.linkedWoNumber || 'General'}
+                        <td className="py-3 px-3 align-top">
+                          <div className="space-y-0.5">
+                            {lines.slice(0, 3).map((l) => (
+                              <div key={l.id} className="leading-snug">
+                                <div>
+                                  <span className="font-medium text-slate-900">{l.materialName}</span>
+                                  <span className="text-[11px] text-slate-500 font-mono ml-1.5">
+                                    ({l.itemCode} · {l.suggestedOrderQty} {l.uom})
+                                  </span>
+                                </div>
+                                {l.notes && (
+                                  <div className="text-[11px] text-blue-700">
+                                    Spec: {l.notes}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                            {lines.length > 3 && (
+                              <div className="text-[11px] text-slate-500">
+                                +{lines.length - 3} more line{lines.length - 3 === 1 ? '' : 's'}
+                              </div>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-400 font-mono mt-0.5">
+                            WO: {pr.linkedWoNumber || 'General'}
                           </div>
                         </td>
-                        <td className="py-3 px-3 text-slate-700">{pr.preferredVendorName}</td>
-                        <td className="py-3 px-3 font-mono tabular-nums text-right text-slate-900 whitespace-nowrap">
-                          {pr.suggestedOrderQty} {pr.uom}
+                        <td className="py-3 px-3 text-slate-700 align-top">{pr.preferredVendorName}</td>
+                        <td className="py-3 px-3 font-mono tabular-nums text-right text-slate-900 whitespace-nowrap align-top">
+                          {lines.length === 1
+                            ? `${lines[0].suggestedOrderQty} ${lines[0].uom}`
+                            : `${lines.reduce((s, l) => s + l.suggestedOrderQty, 0)} total`}
                         </td>
-                        <td className="py-3 px-3 font-mono tabular-nums text-right text-slate-700 whitespace-nowrap">
+                        <td className="py-3 px-3 font-mono tabular-nums text-right text-slate-700 whitespace-nowrap align-top">
                           {formatCurrency(pr.estimatedTotal, pr.currency)}
                         </td>
-                        <td className="py-3 px-3 font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                        <td className="py-3 px-3 font-mono tabular-nums text-slate-600 whitespace-nowrap align-top">
                           {pr.suggestedOrderByDate}
                         </td>
-                        <td className="py-3 px-3 whitespace-nowrap">
+                        <td className="py-3 px-3 whitespace-nowrap align-top">
                           <StatusText status={pr.status} />
                           {pr.convertedPoNumber && (
                             <div className="text-[10px] font-mono text-slate-500 mt-0.5">
@@ -988,25 +1174,36 @@ export function PlanningModule({ onOpenEngineering }: { onOpenEngineering?: () =
                             </div>
                           )}
                         </td>
-                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <td className="py-3 px-4 text-right whitespace-nowrap align-top">
                           {canPlan && pr.status === 'Pending PO' && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void updateRecord('purchaseRequisitions', pr.id, {
-                                  status: 'Cancelled',
-                                })
-                                  .then(() => notify('success', `Cancelled ${pr.prNumber}.`))
-                                  .catch((e) => notify('error', formatUserFriendlyError(e)))
-                              }
-                              className="px-2 py-1 text-[11px] text-red-700 hover:bg-red-50 rounded cursor-pointer"
-                            >
-                              Cancel
-                            </button>
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openEditPr(pr)}
+                                className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded cursor-pointer"
+                                title="Edit PR lines"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void updateRecord('purchaseRequisitions', pr.id, {
+                                    status: 'Cancelled',
+                                  })
+                                    .then(() => notify('success', `Cancelled ${pr.prNumber}.`))
+                                    .catch((e) => notify('error', formatUserFriendlyError(e)))
+                                }
+                                className="px-2 py-1 text-[11px] text-red-700 hover:bg-red-50 rounded cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
                           )}
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1383,23 +1580,28 @@ export function PlanningModule({ onOpenEngineering }: { onOpenEngineering?: () =
           );
         })()}
       </Modal>
-      {/* Raise Purchase Requisition Modal */}
+      {/* Raise / Edit Purchase Requisition Modal */}
       <Modal
         open={prModalOpen}
-        title="Raise Purchase Requisition (PR)"
+        maxWidth="max-w-4xl"
+        title={editingPr ? `Edit ${editingPr.prNumber}` : 'Raise Purchase Requisition (PR)'}
         subtitle={
           prPromptSource
             ? `Backward-scheduled from ${prPromptSource.earliestWoNumber} (${prPromptSource.leadTimeSource})`
-            : 'Submit material demand to Purchasing for PO conversion.'
+            : 'Add one or more line items to submit to Purchasing for PO conversion.'
         }
-        onClose={() => setPrModalOpen(false)}
+        onClose={() => {
+          setPrModalOpen(false);
+          setEditingPr(null);
+        }}
       >
         <form onSubmit={(e) => void savePr(e)} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
             <Field label="PR Number" required>
               <input
                 type="text"
                 required
+                disabled={Boolean(editingPr)}
                 value={prForm.prNumber}
                 onChange={(e) => setPrForm({ ...prForm, prNumber: e.target.value })}
                 className={`${inputCls} font-mono`}
@@ -1413,91 +1615,47 @@ export function PlanningModule({ onOpenEngineering }: { onOpenEngineering?: () =
                 className={`${inputCls} font-mono bg-slate-50 text-slate-600`}
               />
             </Field>
-          </div>
-          <MaterialCodeLookupField
-            datalistId="pr-engineering-items"
-            label="Material Code (Engineering Item)"
-            value={prForm.itemCode}
-            boms={boms}
-            canCreateEngineeringItem={canEditBoms}
-            onOpenEngineering={() => {
-              setPrModalOpen(false);
-              onOpenEngineering?.();
-            }}
-            documentLabel="PR"
-            onChange={(nextCode, matched) => {
-              if (matched) {
-                const bestQuote = materialPrices.find(
-                  (mp) =>
-                    mp.materialCode.trim().toLowerCase() === matched.itemCode.trim().toLowerCase() &&
-                    mp.status !== 'Expired',
-                );
-                setPrForm((prev) => ({
-                  ...prev,
-                  itemCode: nextCode,
-                  materialName: matched.partName,
-                  estimatedUnitPrice:
-                    !prPromptSource && prev.estimatedUnitPrice === 0
-                      ? bestQuote?.unitPrice || matched.unitCost || 0
-                      : prev.estimatedUnitPrice,
-                  leadTimeDays:
-                    !prPromptSource && bestQuote?.leadTimeDays
-                      ? bestQuote.leadTimeDays
-                      : !prPromptSource && matched.leadTimeDays
-                        ? matched.leadTimeDays
-                        : prev.leadTimeDays,
-                  preferredVendorId:
-                    !prPromptSource && !prev.preferredVendorId && bestQuote?.vendorId
-                      ? bestQuote.vendorId
-                      : prev.preferredVendorId,
-                  preferredVendorName:
-                    !prPromptSource && !prev.preferredVendorName && bestQuote?.vendorName
-                      ? bestQuote.vendorName
-                      : prev.preferredVendorName,
-                }));
-              } else {
-                setPrForm((prev) => ({
-                  ...prev,
-                  itemCode: nextCode,
-                  materialName: '',
-                }));
-              }
-            }}
-          />
-          <Field
-            label={
-              isPrBuyItem
-                ? 'Material Description (Editable — e.g. color, size, or model)'
-                : 'Material Description (Auto-filled from Engineering Item)'
-            }
-            required
-          >
-            <input
-              type="text"
-              required
-              readOnly={!isPrBuyItem}
-              maxLength={160}
-              value={prForm.materialName}
-              onChange={(e) => {
-                if (isPrBuyItem) {
-                  setPrForm((prev) => ({ ...prev, materialName: e.target.value }));
+            <Field label="Currency">
+              <select
+                value={prForm.currency}
+                onChange={(e) =>
+                  setPrForm({ ...prForm, currency: e.target.value as CompanyCurrency })
                 }
-              }}
-              placeholder={
-                prForm.itemCode.trim()
-                  ? isPrBuyItem
-                    ? 'e.g. Marker Pen - Red'
-                    : 'Waiting for valid Engineering Item code...'
-                  : 'Enter a Material Code above to auto-fill description'
-              }
-              className={
-                isPrBuyItem
-                  ? inputCls
-                  : `${inputCls} bg-slate-50 text-slate-700 cursor-not-allowed`
-              }
-            />
-          </Field>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                className={inputCls}
+              >
+                {(['USD', 'MYR', 'SGD', 'EUR', 'JPY'] as CompanyCurrency[]).map((cur) => (
+                  <option key={cur} value={cur}>
+                    {cur}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Preferred Supplier">
+              <select
+                value={prForm.preferredVendorId}
+                onChange={(e) => {
+                  const v = vendors.find((item) => item.id === e.target.value);
+                  setPrForm({
+                    ...prForm,
+                    preferredVendorId: e.target.value,
+                    preferredVendorName: v?.companyName || '',
+                  });
+                }}
+                className={inputCls}
+              >
+                <option value="">Unassigned</option>
+                {vendors
+                  .filter((v) => v.status !== 'Blocked')
+                  .map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.companyName} ({v.leadTimeDays}d)
+                    </option>
+                  ))}
+              </select>
+            </Field>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <Field label="Required Date" required>
               <input
                 type="date"
@@ -1528,71 +1686,208 @@ export function PlanningModule({ onOpenEngineering }: { onOpenEngineering?: () =
               />
             </Field>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <Field label={`Order Qty (${prForm.uom})`} required>
-              <input
-                type="number"
-                min={1}
-                required
-                value={prForm.suggestedOrderQty}
-                onChange={(e) =>
-                  setPrForm({ ...prForm, suggestedOrderQty: Number(e.target.value) })
-                }
-                className={`${inputCls} font-mono tabular-nums`}
-              />
-            </Field>
-            <Field label={`Est. Unit Price (${prForm.currency})`} required>
-              <input
-                type="number"
-                min={0}
-                step="0.01"
-                required
-                value={prForm.estimatedUnitPrice}
-                onChange={(e) =>
-                  setPrForm({ ...prForm, estimatedUnitPrice: Number(e.target.value) })
-                }
-                className={`${inputCls} font-mono tabular-nums`}
-              />
-            </Field>
-            <Field label="Currency">
-              <select
-                value={prForm.currency}
-                onChange={(e) =>
-                  setPrForm({ ...prForm, currency: e.target.value as CompanyCurrency })
-                }
-                className={inputCls}
+
+          {/* Multi-Line PR Items */}
+          <div className="border border-slate-200 rounded-xl overflow-hidden">
+            <div className="flex items-center justify-between px-4 py-2.5 bg-slate-50 border-b border-slate-200">
+              <div>
+                <p className="text-xs font-semibold text-slate-900">
+                  PR Line Items ({prForm.lines.length})
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Buy Item descriptions can be edited per line (e.g. color, size, or model).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={addPrLine}
+                disabled={prForm.lines.length >= 50}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#1D4ED8] bg-white border border-blue-200 rounded-md hover:bg-blue-50 cursor-pointer disabled:opacity-50"
               >
-                {(['USD', 'MYR', 'SGD', 'EUR', 'JPY'] as CompanyCurrency[]).map((cur) => (
-                  <option key={cur} value={cur}>
-                    {cur}
-                  </option>
-                ))}
-              </select>
-            </Field>
+                <Plus className="w-3.5 h-3.5" />
+                Add PR Line
+              </button>
+            </div>
+            <div className="divide-y divide-slate-200">
+              {prForm.lines.map((line, idx) => {
+                const matched = findEngineeringItemByCode(line.itemCode, boms);
+                const isLineBuy = Boolean(matched && isBuyItemType(inferItemType(matched)));
+                const lineAmount =
+                  Math.max(0, Number(line.suggestedOrderQty) || 0) *
+                  Math.max(0, Number(line.estimatedUnitPrice) || 0);
+                return (
+                  <div key={line.id} className="p-3.5 space-y-2.5 bg-white">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-mono font-semibold text-slate-500">
+                        Line {idx + 1}
+                      </span>
+                      <div className="flex items-center gap-3">
+                        <span className="text-xs font-mono text-slate-700">
+                          Subtotal:{' '}
+                          <strong className="text-slate-900">
+                            {formatCurrency(lineAmount, prForm.currency)}
+                          </strong>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => removePrLine(line.id)}
+                          disabled={prForm.lines.length <= 1}
+                          className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                          title="Remove line"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                    <MaterialCodeLookupField
+                      datalistId={`pr-engineering-items-${line.id}`}
+                      label="Material Code (Engineering Item)"
+                      value={line.itemCode}
+                      boms={boms}
+                      canCreateEngineeringItem={canEditBoms}
+                      onOpenEngineering={() => {
+                        setPrModalOpen(false);
+                        onOpenEngineering?.();
+                      }}
+                      documentLabel="PR"
+                      onChange={(nextCode, found) => {
+                        if (found) {
+                          const bestQuote = materialPrices.find(
+                            (mp) =>
+                              mp.materialCode.trim().toLowerCase() ===
+                                found.itemCode.trim().toLowerCase() && mp.status !== 'Expired',
+                          );
+                          updatePrLine(line.id, {
+                            itemCode: nextCode,
+                            materialName: found.partName,
+                            estimatedUnitPrice:
+                              line.estimatedUnitPrice === 0
+                                ? bestQuote?.unitPrice || found.unitCost || 0
+                                : line.estimatedUnitPrice,
+                          });
+                          if (!prPromptSource && !prForm.preferredVendorId && bestQuote?.vendorId) {
+                            setPrForm((prev) => ({
+                              ...prev,
+                              preferredVendorId: bestQuote.vendorId,
+                              preferredVendorName: bestQuote.vendorName || '',
+                              leadTimeDays: bestQuote.leadTimeDays || prev.leadTimeDays,
+                            }));
+                          }
+                        } else {
+                          updatePrLine(line.id, {
+                            itemCode: nextCode,
+                            materialName: '',
+                          });
+                        }
+                      }}
+                    />
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                      <div className="sm:col-span-6">
+                        <Field
+                          label={
+                            isLineBuy
+                              ? 'Description (Editable)'
+                              : 'Description (Auto-filled)'
+                          }
+                          required
+                        >
+                          <input
+                            type="text"
+                            required
+                            readOnly={!isLineBuy}
+                            maxLength={160}
+                            value={line.materialName}
+                            onChange={(e) => {
+                              if (isLineBuy) {
+                                updatePrLine(line.id, { materialName: e.target.value });
+                              }
+                            }}
+                            placeholder={
+                              line.itemCode.trim()
+                                ? isLineBuy
+                                  ? 'e.g. Marker Pen - Red'
+                                  : 'Waiting for valid Engineering Item code...'
+                                : 'Enter Material Code above'
+                            }
+                            className={
+                              isLineBuy
+                                ? inputCls
+                                : `${inputCls} bg-slate-50 text-slate-700 cursor-not-allowed`
+                            }
+                          />
+                        </Field>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <Field label="UOM" required>
+                          <input
+                            type="text"
+                            required
+                            maxLength={16}
+                            value={line.uom}
+                            onChange={(e) => updatePrLine(line.id, { uom: e.target.value })}
+                            placeholder="PCS"
+                            className={`${inputCls} font-mono uppercase`}
+                          />
+                        </Field>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <Field label="Order Qty" required>
+                          <input
+                            type="number"
+                            min={1}
+                            required
+                            value={line.suggestedOrderQty}
+                            onChange={(e) =>
+                              updatePrLine(line.id, { suggestedOrderQty: Number(e.target.value) })
+                            }
+                            className={`${inputCls} font-mono tabular-nums`}
+                          />
+                        </Field>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <Field label="Est. Price" required>
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            required
+                            value={line.estimatedUnitPrice}
+                            onChange={(e) =>
+                              updatePrLine(line.id, { estimatedUnitPrice: Number(e.target.value) })
+                            }
+                            className={`${inputCls} font-mono tabular-nums`}
+                          />
+                        </Field>
+                      </div>
+                    </div>
+                    <Field
+                      label={
+                        isLineBuy && matched && getBuyItemCategory(matched) === 'Fixed Asset'
+                          ? 'Brand / Model / Spec (Optional)'
+                          : 'Variant / Color / Spec (Optional)'
+                      }
+                    >
+                      <input
+                        type="text"
+                        maxLength={240}
+                        value={line.notes || ''}
+                        onChange={(e) => updatePrLine(line.id, { notes: e.target.value })}
+                        placeholder={
+                          isLineBuy && matched && getBuyItemCategory(matched) === 'Fixed Asset'
+                            ? 'e.g. Dell Latitude 5440, Intel i7, 16GB RAM, 512GB SSD, 3Y warranty'
+                            : isLineBuy && matched && getBuyItemCategory(matched) === 'Consumable'
+                              ? 'e.g. Black, Red, or Blue (or size / packing)'
+                              : 'e.g. Color, brand, model, grade, or specification'
+                        }
+                        className={inputCls}
+                      />
+                    </Field>
+                  </div>
+                );
+              })}
+            </div>
           </div>
-          <Field label="Preferred Supplier">
-            <select
-              value={prForm.preferredVendorId}
-              onChange={(e) => {
-                const v = vendors.find((item) => item.id === e.target.value);
-                setPrForm({
-                  ...prForm,
-                  preferredVendorId: e.target.value,
-                  preferredVendorName: v?.companyName || '',
-                });
-              }}
-              className={inputCls}
-            >
-              <option value="">Unassigned (Purchasing to select)</option>
-              {vendors
-                .filter((v) => v.status !== 'Blocked')
-                .map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.companyName} ({v.leadTimeDays}d lead time)
-                  </option>
-                ))}
-            </select>
-          </Field>
+
           <Field label="Notes for Purchasing">
             <textarea
               rows={2}
@@ -1613,21 +1908,32 @@ export function PlanningModule({ onOpenEngineering }: { onOpenEngineering?: () =
           </label>
           <div className="flex items-center justify-between pt-3 border-t border-slate-200">
             <span className="text-xs text-slate-500 font-mono">
-              Est. Total:{' '}
+              Est. Total ({prForm.lines.length} line{prForm.lines.length === 1 ? '' : 's'}):{' '}
               <strong className="text-slate-900">
-                {formatCurrency(
-                  Math.max(0, Number(prForm.suggestedOrderQty) || 0) *
-                    Math.max(0, Number(prForm.estimatedUnitPrice) || 0),
-                  prForm.currency,
-                )}
+                {formatCurrency(prEstimatedTotal, prForm.currency)}
               </strong>
             </span>
             <div className="flex items-center gap-2.5">
-              <button type="button" onClick={() => setPrModalOpen(false)} className={btnSecondary}>
+              <button
+                type="button"
+                onClick={() => {
+                  setPrModalOpen(false);
+                  setEditingPr(null);
+                }}
+                className={btnSecondary}
+              >
                 Cancel
               </button>
-              <button type="submit" disabled={saving || !matchedPrBom} className={btnPrimary}>
-                {saving ? 'Submitting...' : 'Submit PR to Purchasing'}
+              <button
+                type="submit"
+                disabled={saving || !allPrLinesValid}
+                className={btnPrimary}
+              >
+                {saving
+                  ? 'Saving...'
+                  : editingPr
+                    ? 'Save PR Changes'
+                    : 'Submit PR to Purchasing'}
               </button>
             </div>
           </div>

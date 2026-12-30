@@ -227,6 +227,7 @@ export interface DocumentSequence extends BaseRecord {
 
 export type ModuleKey =
   | 'overview'
+  | 'requests'
   | 'sales'
   | 'engineering'
   | 'planning'
@@ -235,6 +236,7 @@ export type ModuleKey =
   | 'logistics'
   | 'kastam'
   | 'finance'
+  | 'reports'
   | 'companies'
   | 'admin';
 
@@ -748,6 +750,20 @@ export interface WorkOrder extends BaseRecord {
 
 export type PurchaseRequisitionStatus = 'Pending PO' | 'Converted to PO' | 'Cancelled';
 
+export interface PurchaseRequisitionLine {
+  id: string;
+  lineNo: number;
+  itemCode: string;
+  materialName: string;
+  uom: string;
+  requiredQty: number;
+  suggestedOrderQty: number;
+  shortageQty: number;
+  estimatedUnitPrice: number;
+  lineTotal: number;
+  notes?: string;
+}
+
 export interface PurchaseRequisition extends BaseRecord {
   prNumber: string;
   linkedWoId: string;
@@ -772,6 +788,7 @@ export interface PurchaseRequisition extends BaseRecord {
   requestedBy: string;
   convertedPoId: string;
   convertedPoNumber: string;
+  lines?: PurchaseRequisitionLine[];
   status: PurchaseRequisitionStatus;
 }
 
@@ -784,6 +801,19 @@ export type PurchaseOrderStatus =
   | 'Partially Received'
   | 'Received'
   | 'Closed';
+
+export interface PurchaseOrderLine {
+  id: string;
+  lineNo: number;
+  itemCode: string;
+  materialDesc: string;
+  uom?: string;
+  quantity: number;
+  receivedQty?: number;
+  unitPrice: number;
+  lineTotal: number;
+  notes?: string;
+}
 
 export interface PurchaseOrder extends BaseRecord {
   poNumber: string;
@@ -810,7 +840,68 @@ export interface PurchaseOrder extends BaseRecord {
   emailedTo?: string;
   issuedAt?: string;
   notes?: string;
+  grnRef?: string;
+  receivedDate?: string;
+  grnNotes?: string;
+  earlyDelivery?: boolean;
+  lines?: PurchaseOrderLine[];
   status: PurchaseOrderStatus;
+}
+
+export function getPrLines(pr: PurchaseRequisition): PurchaseRequisitionLine[] {
+  if (Array.isArray(pr.lines) && pr.lines.length > 0) {
+    return pr.lines;
+  }
+  const qty = Math.max(1, Number(pr.suggestedOrderQty) || 1);
+  const unitPrice = Math.max(0, Number(pr.estimatedUnitPrice) || 0);
+  return [
+    {
+      id: `${pr.id}-L1`,
+      lineNo: 1,
+      itemCode: pr.itemCode || '',
+      materialName: pr.materialName || '',
+      uom: pr.uom || 'PCS',
+      requiredQty: Math.max(0, Number(pr.requiredQty) || 0),
+      suggestedOrderQty: qty,
+      shortageQty: Math.max(0, Number(pr.shortageQty) || 0),
+      estimatedUnitPrice: unitPrice,
+      lineTotal: Math.round((Number(pr.estimatedTotal) || qty * unitPrice) * 100) / 100,
+    },
+  ];
+}
+
+export function getPoLines(po: PurchaseOrder): PurchaseOrderLine[] {
+  if (Array.isArray(po.lines) && po.lines.length > 0) {
+    return po.lines;
+  }
+  const qty = Math.max(1, Number(po.quantity) || 1);
+  const unitPrice = Math.max(0, Number(po.unitPrice) || 0);
+  return [
+    {
+      id: `${po.id}-L1`,
+      lineNo: 1,
+      itemCode: po.itemCode || '',
+      materialDesc: po.materialDesc || '',
+      uom: 'PCS',
+      quantity: qty,
+      unitPrice,
+      lineTotal: Math.round((Number(po.totalAmount) || qty * unitPrice) * 100) / 100,
+    },
+  ];
+}
+
+export function summarizePrDescription(lines: Pick<PurchaseRequisitionLine, 'materialName'>[]): string {
+  const first = (lines[0]?.materialName || '').trim();
+  if (lines.length <= 1) return first.slice(0, 160);
+  const suffix = ` (+${lines.length - 1} more item${lines.length - 1 === 1 ? '' : 's'})`;
+  return `${first.slice(0, Math.max(0, 160 - suffix.length))}${suffix}`;
+}
+
+export function summarizePoDescription(lines: Pick<PurchaseOrderLine, 'materialDesc'>[]): string {
+  const first = (lines[0]?.materialDesc || '').trim();
+  if (lines.length <= 1) return first.slice(0, 180);
+  const suffix = ` (+${lines.length - 1} more item${lines.length - 1 === 1 ? '' : 's'})`;
+  return `${first.slice(0, Math.max(0, 180 - suffix.length))}${suffix}`;
 }
 
 export type ShipmentStatus = 'Pending Pick' | 'Packed' | 'Dispatched' | 'Delivered';

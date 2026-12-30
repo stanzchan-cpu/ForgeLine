@@ -1,5 +1,5 @@
 import { jsPDF } from 'jspdf';
-import type { Company, PurchaseOrder, Vendor } from '../types/erp';
+import { getPoLines, type Company, type PurchaseOrder, type Vendor } from '../types/erp';
 
 function formatMoney(value: number, currency = 'USD'): string {
   return `${currency} ${(Number(value) || 0).toLocaleString('en-US', {
@@ -108,39 +108,80 @@ export function generatePurchaseOrderPdf(params: {
 
   // Line items table
   y = Math.max(detailY, vendorY) + 28;
-  doc.setFillColor(241, 245, 249);
-  doc.rect(margin, y, pageWidth - margin * 2, 26, 'F');
-  doc.setDrawColor(203, 213, 225);
-  doc.line(margin, y, rightX, y);
-  doc.line(margin, y + 26, rightX, y + 26);
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const drawTableHeader = (topY: number) => {
+    doc.setFillColor(241, 245, 249);
+    doc.rect(margin, topY, pageWidth - margin * 2, 26, 'F');
+    doc.setDrawColor(203, 213, 225);
+    doc.line(margin, topY, rightX, topY);
+    doc.line(margin, topY + 26, rightX, topY + 26);
 
-  doc.setTextColor(51, 65, 85);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9);
-  doc.text('DESCRIPTION', margin + 10, y + 17);
-  doc.text('QTY', rightX - 205, y + 17, { align: 'right' });
-  doc.text('UNIT PRICE', rightX - 105, y + 17, { align: 'right' });
-  doc.text('AMOUNT', rightX - 10, y + 17, { align: 'right' });
+    doc.setTextColor(51, 65, 85);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.text('#', margin + 8, topY + 17);
+    doc.text('DESCRIPTION', margin + 28, topY + 17);
+    doc.text('QTY', rightX - 205, topY + 17, { align: 'right' });
+    doc.text('UNIT PRICE', rightX - 105, topY + 17, { align: 'right' });
+    doc.text('AMOUNT', rightX - 10, topY + 17, { align: 'right' });
+  };
 
+  drawTableHeader(y);
   y += 26;
-  const pdfMaterialLabel =
-    po.itemCode && !po.materialDesc.toUpperCase().includes(po.itemCode.toUpperCase())
-      ? `${po.itemCode} — ${po.materialDesc}`
-      : po.materialDesc || po.itemCode || '-';
-  const descLines = doc.splitTextToSize(pdfMaterialLabel, pageWidth - margin * 2 - 260);
-  const rowHeight = Math.max(34, descLines.length * 14 + 16);
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(15, 23, 42);
-  doc.setFontSize(10);
-  doc.text(descLines, margin + 10, y + 20);
-  doc.text(String(po.quantity), rightX - 205, y + 20, { align: 'right' });
-  doc.text(formatMoney(po.unitPrice, currency), rightX - 105, y + 20, { align: 'right' });
-  doc.setFont('helvetica', 'bold');
-  doc.text(formatMoney(po.totalAmount, currency), rightX - 10, y + 20, { align: 'right' });
 
-  y += rowHeight;
-  doc.setDrawColor(226, 232, 240);
-  doc.line(margin, y, rightX, y);
+  const lines = getPoLines(po);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const label =
+      line.itemCode && !line.materialDesc.toUpperCase().includes(line.itemCode.toUpperCase())
+        ? `${line.itemCode} — ${line.materialDesc}`
+        : line.materialDesc || line.itemCode || '-';
+    const descLines = doc.splitTextToSize(label, pageWidth - margin * 2 - 280);
+    const noteLines = line.notes
+      ? doc.splitTextToSize(`Spec: ${line.notes}`, pageWidth - margin * 2 - 280)
+      : [];
+    const rowHeight = Math.max(30, (descLines.length + noteLines.length) * 13 + 14);
+
+    if (y + rowHeight > pageHeight - 130) {
+      doc.addPage();
+      y = 48;
+      drawTableHeader(y);
+      y += 26;
+    }
+
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(100, 116, 139);
+    doc.setFontSize(9);
+    doc.text(String(line.lineNo || i + 1), margin + 8, y + 18);
+
+    doc.setTextColor(15, 23, 42);
+    doc.setFontSize(9.5);
+    doc.text(descLines, margin + 28, y + 18);
+    if (noteLines.length > 0) {
+      doc.setTextColor(100, 116, 139);
+      doc.setFontSize(8);
+      doc.text(noteLines, margin + 28, y + 18 + descLines.length * 13);
+    }
+
+    doc.setTextColor(15, 23, 42);
+    doc.setFontSize(9.5);
+    const qtyLabel = line.uom ? `${line.quantity} ${line.uom}` : String(line.quantity);
+    doc.text(qtyLabel, rightX - 205, y + 18, { align: 'right' });
+    doc.text(formatMoney(line.unitPrice, currency), rightX - 105, y + 18, { align: 'right' });
+    doc.setFont('helvetica', 'bold');
+    const lineAmount = Number.isFinite(line.lineTotal) ? line.lineTotal : line.quantity * line.unitPrice;
+    doc.text(formatMoney(lineAmount, currency), rightX - 10, y + 18, { align: 'right' });
+
+    y += rowHeight;
+    doc.setDrawColor(226, 232, 240);
+    doc.line(margin, y, rightX, y);
+  }
+
+  // Ensure enough room for Total + Approval box
+  if (y + 180 > pageHeight - 50) {
+    doc.addPage();
+    y = 48;
+  }
 
   // Total Box
   y += 22;
@@ -151,7 +192,7 @@ export function generatePurchaseOrderPdf(params: {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
   doc.setTextColor(71, 85, 105);
-  doc.text('TOTAL', rightX - 216, y + 23);
+  doc.text(`TOTAL (${lines.length} line${lines.length === 1 ? '' : 's'})`, rightX - 216, y + 23);
   doc.setFontSize(12);
   doc.setTextColor(15, 23, 42);
   doc.text(formatMoney(po.totalAmount, currency), rightX - 12, y + 23, { align: 'right' });

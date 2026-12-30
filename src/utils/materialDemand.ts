@@ -9,6 +9,7 @@ import type {
   WorkCenter,
   WorkOrder,
 } from '../types/erp';
+import { getPoLines, getPrLines } from '../types/erp';
 import { buildBomTree, flattenMaterialRequirements } from './bomTree';
 import { diffDaysIso, getTodayIsoDate } from './leadTimeCheck';
 
@@ -168,8 +169,11 @@ export function computeMaterialDemandPrompts(params: {
   const openPrByCode = new Map<string, number>();
   for (const pr of purchaseRequisitions) {
     if (pr.status !== 'Pending PO') continue;
-    const key = pr.itemCode.toUpperCase();
-    openPrByCode.set(key, (openPrByCode.get(key) || 0) + (Number(pr.suggestedOrderQty) || 0));
+    for (const line of getPrLines(pr)) {
+      const key = line.itemCode.trim().toUpperCase();
+      if (!key) continue;
+      openPrByCode.set(key, (openPrByCode.get(key) || 0) + (Number(line.suggestedOrderQty) || 0));
+    }
   }
 
   // Open POs (not Received/Closed/Rejected)
@@ -195,16 +199,21 @@ export function computeMaterialDemandPrompts(params: {
     if (shortageQty <= 0) continue;
 
     const openPrQty = Math.round((openPrByCode.get(key) || 0) * 100) / 100;
-    const openPoQty = Math.round(
-      purchaseOrders
-        .filter(
-          (po) =>
-            openPoStatuses.has(po.status) &&
-            ((po.itemCode && po.itemCode.trim().toUpperCase() === key) ||
-              po.materialDesc.toUpperCase().includes(key)),
-        )
-        .reduce((sum, po) => sum + (Number(po.quantity) || 0), 0) * 100,
-    ) / 100;
+    const openPoQty =
+      Math.round(
+        purchaseOrders
+          .filter((po) => openPoStatuses.has(po.status))
+          .reduce((sum, po) => {
+            const lineMatchSum = getPoLines(po)
+              .filter(
+                (line) =>
+                  (line.itemCode && line.itemCode.trim().toUpperCase() === key) ||
+                  (!line.itemCode && line.materialDesc.toUpperCase().includes(key)),
+              )
+              .reduce((ls, line) => ls + (Number(line.quantity) || 0), 0);
+            return sum + lineMatchSum;
+          }, 0) * 100,
+      ) / 100;
 
     const netToRaiseQty = Math.max(
       0,

@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from 'react';
-import { Plus, Pencil, Trash2, Truck, PackageCheck, History, Download, AlertTriangle } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Plus, Pencil, Trash2, Truck, PackageCheck, History, Download, AlertTriangle, Upload } from 'lucide-react';
 import { generateDocId, useErp } from '../context/ErpContext';
 import { downloadCsv } from '../utils/exportCsv';
 import {
+  getPoLines,
   type Division,
   type InventoryItem,
   type PurchaseOrder,
@@ -10,7 +11,9 @@ import {
   type Shipment,
   type ShipmentStatus,
 } from '../types/erp';
+import { diffDaysIso, getTodayIsoDate } from '../utils/leadTimeCheck';
 import { formatUserFriendlyError } from '../firebase/errors';
+import { DataImportModal } from './DataImportPanel';
 import {
   AuditDiffModal,
   btnPrimary,
@@ -47,7 +50,17 @@ export function LogisticsModule() {
   const canOperate = canManage('logistics_head');
   const canEditInventory = canManageMaster('inventory');
   const [historyTarget, setHistoryTarget] = useState<InventoryItem | null>(null);
-  const [tab, setTab] = useState<'shipments' | 'receiving' | 'inventory'>('shipments');
+  const [importOpen, setImportOpen] = useState(false);
+  const [tab, setTab] = useState<'shipments' | 'receiving' | 'inventory'>(() =>
+    canOperate ? 'shipments' : 'inventory',
+  );
+  useEffect(() => {
+    if ((tab === 'shipments' || tab === 'receiving') && !canOperate && canEditInventory) {
+      setTab('inventory');
+    } else if (tab === 'inventory' && !canEditInventory && canOperate) {
+      setTab('shipments');
+    }
+  }, [tab, canOperate, canEditInventory]);
   const [saving, setSaving] = useState(false);
 
   // Shipment Modal
@@ -78,13 +91,34 @@ export function LogisticsModule() {
     uom: 'pcs',
   });
 
+  // Inbound GRN Modal (supports early, partial, and multi-line receiving)
+  const [grnPo, setGrnPo] = useState<PurchaseOrder | null>(null);
+  const [grnDate, setGrnDate] = useState(() => getTodayIsoDate());
+  const [grnRef, setGrnRef] = useState('');
+  const [grnNotes, setGrnNotes] = useState('');
+  const [grnReceiveMap, setGrnReceiveMap] = useState<Record<string, number>>({});
+
   const readyToShipSOs = useMemo(
     () => salesOrders.filter((s) => s.status === 'Ready to Ship'),
     [salesOrders],
   );
 
   const openPOsForGrn = useMemo(
-    () => purchaseOrders.filter((p) => p.status === 'Issued' || p.status === 'Partially Received'),
+    () =>
+      purchaseOrders.filter(
+        (p) =>
+          p.status === 'Approved' ||
+          p.status === 'Issued' ||
+          p.status === 'Partially Received',
+      ),
+    [purchaseOrders],
+  );
+
+  const completedPOsForGrn = useMemo(
+    () =>
+      purchaseOrders
+        .filter((p) => p.status === 'Received' || p.status === 'Closed')
+        .sort((a, b) => (b.receivedDate || b.expectedDate).localeCompare(a.receivedDate || a.expectedDate)),
     [purchaseOrders],
   );
 
@@ -170,12 +204,71 @@ export function LogisticsModule() {
     }
   };
 
-  const receivePo = async (po: PurchaseOrder) => {
+  const openReceiveModal = (po: PurchaseOrder) => {
+    const lines = getPoLines(po);
+    const initialMap: Record<string, number> = {};
+    for (const line of lines) {
+      const already = Math.max(0, Number(line.receivedQty) || 0);
+      initialMap[line.id] = Math.max(0, Math.round((line.quantity - already) * 100) / 100);
+    }
+    setGrnPo(po);
+    setGrnDate(getTodayIsoDate());
+    setGrnRef(po.grnRef || '');
+    setGrnNotes(po.grnNotes || '');
+    setGrnReceiveMap(initialMap);
+  };
+
+  const confirmReceive = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!grnPo) return;
+    const lines = getPoLines(grnPo);
+    const totalReceivingNow = lines.reduce(
+      (sum, l) => sum + Math.max(0, Number(grnReceiveMap[l.id]) || 0),
+      0,
+    );
+    if (totalReceivingNow <= 0) {
+      notify('error', 'Enter a received quantity greater than 0 on at least one line.');
+      return;
+    }
+
+    const updatedLines = lines.map((line, idx) => {
+      const already = Math.max(0, Number(line.receivedQty) || 0);
+      const now = Math.max(0, Number(grnReceiveMap[line.id]) || 0);
+      const totalReceived = Math.min(line.quantity, Math.round((already + now) * 100) / 100);
+      return {
+        ...line,
+        lineNo: idx + 1,
+        receivedQty: totalReceived,
+      };
+    });
+
+    const allComplete = updatedLines.every((l) => (l.receivedQty || 0) >= l.quantity);
+    const nextStatus = allComplete ? 'Received' : 'Partially Received';
+    const actualDate = (grnDate || getTodayIsoDate()).trim().slice(0, 32);
+    const isEarly = Boolean(grnPo.expectedDate && actualDate < grnPo.expectedDate);
+
+    setSaving(true);
     try {
-      await updateRecord('purchaseOrders', po.id, { status: 'Received' });
-      notify('success', `Goods received against ${po.poNumber}.`);
+      await updateRecord('purchaseOrders', grnPo.id, {
+        status: nextStatus,
+        lines: updatedLines,
+        receivedDate: actualDate,
+        grnRef: grnRef.trim().slice(0, 60),
+        grnNotes: grnNotes.trim().slice(0, 300),
+        earlyDelivery: isEarly,
+      });
+      const earlyMsg = isEarly
+        ? ` (early delivery — ETA was ${grnPo.expectedDate})`
+        : '';
+      notify(
+        'success',
+        `${grnPo.poNumber} marked as ${nextStatus}${earlyMsg}.`,
+      );
+      setGrnPo(null);
     } catch (err) {
       notify('error', formatUserFriendlyError(err));
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -291,15 +384,24 @@ export function LogisticsModule() {
                 } else if (tab === 'receiving') {
                   downloadCsv(
                     'forgeline-inbound-grn',
-                    ['PO No', 'Vendor', 'Material', 'Qty', 'ETA', 'Status'],
-                    openPOsForGrn.map((po) => [
-                      po.poNumber,
-                      po.vendorName,
-                      po.materialDesc,
-                      po.quantity,
-                      po.expectedDate,
-                      po.status,
-                    ]),
+                    ['PO No', 'Vendor', 'Material', 'Ordered Qty', 'Received Qty', 'ETA', 'Received Date', 'Early', 'DO Ref', 'Status'],
+                    [...openPOsForGrn, ...completedPOsForGrn].map((po) => {
+                      const lines = getPoLines(po);
+                      const ordered = lines.reduce((s, l) => s + l.quantity, 0);
+                      const received = lines.reduce((s, l) => s + (l.receivedQty || (po.status === 'Received' || po.status === 'Closed' ? l.quantity : 0)), 0);
+                      return [
+                        po.poNumber,
+                        po.vendorName,
+                        po.materialDesc,
+                        ordered,
+                        received,
+                        po.expectedDate,
+                        po.receivedDate || '',
+                        po.earlyDelivery ? 'Yes' : 'No',
+                        po.grnRef || '',
+                        po.status,
+                      ];
+                    }),
                   );
                 } else {
                   downloadCsv(
@@ -327,6 +429,12 @@ export function LogisticsModule() {
               Export CSV
             </button>
           )}
+          {tab === 'inventory' && canEditInventory && (
+            <button type="button" onClick={() => setImportOpen(true)} className={btnSecondary}>
+              <Upload className="w-3.5 h-3.5" />
+              Import
+            </button>
+          )}
           {((tab === 'shipments' && canOperate) || (tab === 'inventory' && canEditInventory)) && (
             <button
               type="button"
@@ -339,13 +447,6 @@ export function LogisticsModule() {
           )}
         </div>
       </div>
-
-      {tab !== 'inventory' && !canOperate && (
-        <ReadOnlyNotice department="Logistics Operations" ownerLabel="Logistics & Warehouse Head" />
-      )}
-      {tab === 'inventory' && !canEditInventory && (
-        <ReadOnlyNotice department="Inventory & Bins Master" ownerLabel="Inventory & Bins" />
-      )}
 
       {canOperate && readyToShipSOs.length > 0 && tab === 'shipments' && (
         <div className="bg-white border border-slate-200 rounded-xl p-4">
@@ -392,9 +493,15 @@ export function LogisticsModule() {
 
       <ModuleTabs
         tabs={[
-          { key: 'shipments', label: 'Delivery Orders', count: shipments.length },
-          { key: 'receiving', label: 'Inbound GRN', count: openPOsForGrn.length },
-          { key: 'inventory', label: 'Inventory & Bins Master', count: inventory.length },
+          ...(canOperate
+            ? [
+                { key: 'shipments', label: 'Delivery Orders', count: shipments.length },
+                { key: 'receiving', label: 'Inbound GRN', count: openPOsForGrn.length },
+              ]
+            : []),
+          ...(canEditInventory
+            ? [{ key: 'inventory', label: 'Inventory & Bins Master', count: inventory.length }]
+            : []),
         ]}
         active={tab}
         onChange={(k) => setTab(k as 'shipments' | 'receiving' | 'inventory')}
@@ -489,54 +596,170 @@ export function LogisticsModule() {
           </div>
         )
       ) : tab === 'receiving' ? (
-        openPOsForGrn.length === 0 ? (
-          <EmptyState
-            title="All issued purchase orders received"
-            description="Open Purchase Orders from Purchasing appear here when goods arrive at the receiving dock."
-          />
-        ) : (
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
-                    <th className="py-2.5 px-4">PO No</th>
-                    <th className="py-2.5 px-4">Vendor</th>
-                    <th className="py-2.5 px-4">Material</th>
-                    <th className="py-2.5 px-4 text-right">Qty</th>
-                    <th className="py-2.5 px-4">ETA</th>
-                    <th className="py-2.5 px-4">Status</th>
-                    {canOperate && <th className="py-2.5 px-4 text-right">Action</th>}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-xs">
-                  {openPOsForGrn.map((po) => (
-                    <tr key={po.id} className="hover:bg-slate-50 transition-colors">
-                      <td className="py-3 px-4 font-mono font-medium text-slate-900">{po.poNumber}</td>
-                      <td className="py-3 px-4 text-slate-800">{po.vendorName}</td>
-                      <td className="py-3 px-4 text-slate-700">{po.materialDesc}</td>
-                      <td className="py-3 px-4 font-mono tabular-nums text-right text-slate-900">{po.quantity}</td>
-                      <td className="py-3 px-4 font-mono tabular-nums text-slate-600">{po.expectedDate}</td>
-                      <td className="py-3 px-4"><StatusText status={po.status} /></td>
-                      {canOperate && (
-                        <td className="py-3 px-4 text-right">
-                          <button
-                            type="button"
-                            onClick={() => void receivePo(po)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-700 border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 rounded-md cursor-pointer"
-                          >
-                            <PackageCheck className="w-3.5 h-3.5" />
-                            Receive Goods
-                          </button>
-                        </td>
-                      )}
+        <div className="space-y-5">
+          {openPOsForGrn.length === 0 ? (
+            <EmptyState
+              title="All open purchase orders received"
+              description="Approved, Issued, or Partially Received Purchase Orders appear here so you can receive goods on time or early."
+            />
+          ) : (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-200">
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Open Purchase Orders Ready to Receive ({openPOsForGrn.length})
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Includes Approved, Issued, and Partially Received POs — if a supplier delivers early (even before the ETA date), click <strong className="text-slate-700">Receive Goods</strong> to record it.
+                </p>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
+                      <th className="py-2.5 px-4">PO No</th>
+                      <th className="py-2.5 px-4">Vendor</th>
+                      <th className="py-2.5 px-4">Lines & Spec</th>
+                      <th className="py-2.5 px-3 text-right">Received / Ordered</th>
+                      <th className="py-2.5 px-3">ETA</th>
+                      <th className="py-2.5 px-3">Status</th>
+                      {canOperate && <th className="py-2.5 px-4 text-right">Action</th>}
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-xs">
+                    {openPOsForGrn.map((po) => {
+                      const lines = getPoLines(po);
+                      const orderedTotal = lines.reduce((s, l) => s + l.quantity, 0);
+                      const receivedTotal = lines.reduce((s, l) => s + (l.receivedQty || 0), 0);
+                      const todayIso = getTodayIsoDate();
+                      const daysBeforeEta = po.expectedDate ? diffDaysIso(todayIso, po.expectedDate) : 0;
+                      return (
+                        <tr key={po.id} className="hover:bg-slate-50 transition-colors">
+                          <td className="py-3 px-4 font-mono font-medium text-slate-900 whitespace-nowrap align-top">
+                            {po.poNumber}
+                            {lines.length > 1 && (
+                              <span className="block text-[10px] font-sans font-medium text-blue-700 mt-0.5">
+                                {lines.length} lines
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-slate-800 align-top whitespace-nowrap">{po.vendorName}</td>
+                          <td className="py-3 px-4 text-slate-700 align-top max-w-[300px]">
+                            <div className="space-y-0.5">
+                              {lines.slice(0, 3).map((l) => (
+                                <div key={l.id} className="leading-snug">
+                                  <div className="truncate">
+                                    <span className="font-medium text-slate-900">{l.materialDesc}</span>
+                                    <span className="text-[11px] font-mono text-slate-500 ml-1">
+                                      ({l.receivedQty || 0}/{l.quantity})
+                                    </span>
+                                  </div>
+                                  {l.notes && (
+                                    <div className="text-[11px] text-blue-700 truncate" title={l.notes}>
+                                      Spec: {l.notes}
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                              {lines.length > 3 && (
+                                <div className="text-[11px] text-slate-500">
+                                  +{lines.length - 3} more line{lines.length - 3 === 1 ? '' : 's'}
+                                </div>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 font-mono tabular-nums text-right text-slate-900 align-top whitespace-nowrap">
+                            {receivedTotal} / {orderedTotal}
+                          </td>
+                          <td className="py-3 px-3 font-mono tabular-nums text-slate-600 align-top whitespace-nowrap">
+                            <div>{po.expectedDate}</div>
+                            {daysBeforeEta > 0 && (
+                              <div className="text-[10px] font-sans text-blue-700">
+                                {daysBeforeEta}d until ETA
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-3 align-top whitespace-nowrap">
+                            <StatusText status={po.status} />
+                            {po.status === 'Approved' && (
+                              <div className="text-[10px] text-slate-500 mt-0.5">
+                                Ready for early receipt
+                              </div>
+                            )}
+                          </td>
+                          {canOperate && (
+                            <td className="py-3 px-4 text-right align-top whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => openReceiveModal(po)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-700 border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 rounded-md cursor-pointer"
+                              >
+                                <PackageCheck className="w-3.5 h-3.5" />
+                                Receive Goods
+                              </button>
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
-          </div>
-        )
+          )}
+
+          {completedPOsForGrn.length > 0 && (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-5 py-3 border-b border-slate-200">
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Received Purchase Orders ({completedPOsForGrn.length})
+                </h2>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
+                      <th className="py-2.5 px-4">PO No</th>
+                      <th className="py-2.5 px-4">Vendor</th>
+                      <th className="py-2.5 px-4">Material</th>
+                      <th className="py-2.5 px-3">DO / Ref</th>
+                      <th className="py-2.5 px-3">Received Date</th>
+                      <th className="py-2.5 px-3">ETA</th>
+                      <th className="py-2.5 px-4">Remarks</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-xs">
+                    {completedPOsForGrn.slice(0, 15).map((po) => (
+                      <tr key={po.id} className="hover:bg-slate-50">
+                        <td className="py-2.5 px-4 font-mono font-medium text-slate-900 whitespace-nowrap">
+                          {po.poNumber}
+                        </td>
+                        <td className="py-2.5 px-4 text-slate-700 whitespace-nowrap">{po.vendorName}</td>
+                        <td className="py-2.5 px-4 text-slate-700 truncate max-w-[240px]">{po.materialDesc}</td>
+                        <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                          {po.grnRef || '—'}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                          {po.receivedDate || '—'}
+                          {po.earlyDelivery && (
+                            <span className="ml-1.5 text-[10px] font-sans font-semibold text-blue-700">
+                              Early
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono tabular-nums text-slate-500 whitespace-nowrap">
+                          {po.expectedDate}
+                        </td>
+                        <td className="py-2.5 px-4 text-[11px] text-slate-600 truncate max-w-[220px]" title={po.grnNotes || ''}>
+                          {po.grnNotes || '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
       ) : inventory.length === 0 ? (
         <EmptyState
           title="No warehouse stock registered"
@@ -848,11 +1071,171 @@ export function LogisticsModule() {
           </div>
         </form>
       </Modal>
+      {/* Receive Goods (GRN) Modal */}
+      <Modal
+        open={Boolean(grnPo)}
+        maxWidth="max-w-3xl"
+        title={grnPo ? `Receive Goods — ${grnPo.poNumber}` : 'Receive Goods'}
+        subtitle={
+          grnPo
+            ? `${grnPo.vendorName} · PO ETA: ${grnPo.expectedDate}`
+            : ''
+        }
+        onClose={() => setGrnPo(null)}
+      >
+        {grnPo && (() => {
+          const lines = getPoLines(grnPo);
+          const daysEarly = grnPo.expectedDate && grnDate ? diffDaysIso(grnDate, grnPo.expectedDate) : 0;
+          const isEarly = daysEarly > 0;
+          return (
+            <form onSubmit={(e) => void confirmReceive(e)} className="space-y-4">
+              {isEarly && (
+                <div className="flex items-start gap-2.5 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-blue-900">
+                  <PackageCheck className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold">
+                      Early delivery — {daysEarly} day{daysEarly === 1 ? '' : 's'} ahead of ETA ({grnPo.expectedDate})
+                    </p>
+                    <p className="text-[11px] text-blue-800/80 mt-0.5">
+                      You can still accept and receive this shipment now. It will be flagged as an early delivery.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Field label="Actual Received Date" required>
+                  <input
+                    type="date"
+                    required
+                    value={grnDate}
+                    onChange={(e) => setGrnDate(e.target.value)}
+                    className={inputCls}
+                  />
+                </Field>
+                <Field label="Supplier DO / Delivery Note Ref">
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={grnRef}
+                    onChange={(e) => setGrnRef(e.target.value)}
+                    placeholder="e.g. DO-SUP-8841"
+                    className={`${inputCls} font-mono`}
+                  />
+                </Field>
+              </div>
+
+              <div className="border border-slate-200 rounded-xl overflow-hidden">
+                <div className="flex items-center justify-between px-4 py-2.5 bg-slate-50 border-b border-slate-200">
+                  <span className="text-xs font-semibold text-slate-900">
+                    PO Lines ({lines.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next: Record<string, number> = {};
+                      for (const l of lines) {
+                        next[l.id] = Math.max(0, Math.round((l.quantity - (l.receivedQty || 0)) * 100) / 100);
+                      }
+                      setGrnReceiveMap(next);
+                    }}
+                    className="text-[11px] font-medium text-[#1D4ED8] hover:underline cursor-pointer"
+                  >
+                    Fill All Remaining
+                  </button>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-[11px] text-slate-500">
+                        <th className="py-2 px-3">Item & Spec</th>
+                        <th className="py-2 px-3 text-right">Ordered</th>
+                        <th className="py-2 px-3 text-right">Already Rec.</th>
+                        <th className="py-2 px-3 text-right w-32">Receive Now</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {lines.map((line) => {
+                        const already = Math.max(0, Number(line.receivedQty) || 0);
+                        const remaining = Math.max(0, Math.round((line.quantity - already) * 100) / 100);
+                        return (
+                          <tr key={line.id}>
+                            <td className="py-2.5 px-3">
+                              <div className="font-medium text-slate-900">{line.materialDesc}</div>
+                              <div className="text-[11px] font-mono text-slate-500">
+                                {line.itemCode}{line.uom ? ` · ${line.uom}` : ''}
+                              </div>
+                              {line.notes && (
+                                <div className="text-[11px] text-blue-700 mt-0.5">
+                                  Spec: {line.notes}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono tabular-nums text-right text-slate-700">
+                              {line.quantity}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono tabular-nums text-right text-slate-500">
+                              {already}
+                            </td>
+                            <td className="py-2.5 px-3 text-right">
+                              <input
+                                type="number"
+                                min={0}
+                                max={remaining}
+                                step="any"
+                                value={grnReceiveMap[line.id] ?? 0}
+                                onChange={(e) => {
+                                  const raw = Math.max(0, Number(e.target.value) || 0);
+                                  setGrnReceiveMap((prev) => ({
+                                    ...prev,
+                                    [line.id]: Math.min(remaining, raw),
+                                  }));
+                                }}
+                                className={`${inputCls} font-mono tabular-nums text-right w-24`}
+                              />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <Field label="Receiving Remarks (Optional)">
+                <textarea
+                  rows={2}
+                  maxLength={300}
+                  value={grnNotes}
+                  onChange={(e) => setGrnNotes(e.target.value)}
+                  placeholder="e.g. Early delivery accepted in good condition, partial shipment..."
+                  className={inputCls}
+                />
+              </Field>
+
+              <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-200">
+                <button type="button" onClick={() => setGrnPo(null)} className={btnSecondary}>
+                  Cancel
+                </button>
+                <button type="submit" disabled={saving} className={btnPrimary}>
+                  {saving ? 'Recording...' : 'Confirm Receiving'}
+                </button>
+              </div>
+            </form>
+          );
+        })()}
+      </Modal>
       <AuditDiffModal
         open={Boolean(historyTarget)}
         title={historyTarget ? `Audit History — ${historyTarget.sku}` : ''}
         logs={historyTarget ? auditLogs.filter((l) => l.entityType === 'inventory' && l.recordId === historyTarget.id) : []}
         onClose={() => setHistoryTarget(null)}
+      />
+      <DataImportModal
+        open={importOpen}
+        defaultDataset="inventory"
+        lockDataset
+        onClose={() => setImportOpen(false)}
       />
     </div>
   );

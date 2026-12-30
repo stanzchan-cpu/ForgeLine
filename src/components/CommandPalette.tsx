@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  BarChart3,
   Building2,
   CalendarRange,
+  ClipboardList,
   Cpu,
   Factory,
   FileSpreadsheet,
@@ -15,7 +17,7 @@ import {
   Warehouse,
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { resolveSalesOrderCurrency, type CompanyModuleKey, type ModuleKey } from '../types/erp';
+import { resolveSalesOrderCurrency, type ModuleKey } from '../types/erp';
 import { formatCurrency } from './ui/Primitives';
 
 interface CommandItem {
@@ -30,6 +32,8 @@ interface CommandItem {
 
 const MODULE_COMMANDS: CommandItem[] = [
   { id: 'nav-overview', group: 'Modules', title: 'Dashboard', subtitle: 'Summary KPIs, alerts & Order-to-Cash ledger', module: 'overview', icon: LayoutDashboard },
+  { id: 'nav-requests', group: 'Modules', title: 'Purchase Requests (Raise PR)', subtitle: 'Raise multi-line PRs and track your requests', module: 'requests', icon: ClipboardList },
+  { id: 'nav-reports', group: 'Modules', title: 'Reports', subtitle: 'Customizable reports with filters, grouping & Excel/CSV/PDF export', module: 'reports', icon: BarChart3 },
   { id: 'nav-sales', group: 'Modules', title: 'Sales', subtitle: 'Quotes, Sales Orders & Customers Master', module: 'sales', icon: TrendingUp },
   { id: 'nav-engineering', group: 'Modules', title: 'Engineering', subtitle: 'Multi-level BOMs, assemblies & routing operations', module: 'engineering', icon: Cpu },
   { id: 'nav-planning', group: 'Modules', title: 'Planning', subtitle: 'Work Orders, BOM explosion & Work Centers', module: 'planning', icon: CalendarRange },
@@ -41,16 +45,6 @@ const MODULE_COMMANDS: CommandItem[] = [
   { id: 'nav-companies', group: 'Modules', title: 'Companies & Entities', subtitle: 'Create companies, enable/disable entities & module features', module: 'companies', icon: Building2 },
   { id: 'nav-admin', group: 'Modules', title: 'Settings, Users & Audit Log', subtitle: 'Users, roles, document numbering & change history', module: 'admin', icon: ShieldCheck },
 ];
-
-const GATED_MODULES = new Set<string>([
-  'sales',
-  'engineering',
-  'planning',
-  'purchasing',
-  'production',
-  'logistics',
-  'finance',
-]);
 
 export function CommandPalette({
   open,
@@ -71,7 +65,7 @@ export function CommandPalette({
     boms,
     inventory,
     invoices,
-    isModuleEnabled,
+    canAccessModule,
   } = useErp();
 
   const [query, setQuery] = useState('');
@@ -88,14 +82,8 @@ export function CommandPalette({
   }, [open]);
 
   const availableModuleCommands = useMemo(
-    () =>
-      MODULE_COMMANDS.filter((m) => {
-        if (m.module === 'kastam') return isModuleEnabled('logistics');
-        return GATED_MODULES.has(m.module)
-          ? isModuleEnabled(m.module as CompanyModuleKey)
-          : true;
-      }),
-    [isModuleEnabled],
+    () => MODULE_COMMANDS.filter((m) => canAccessModule(m.module)),
+    [canAccessModule],
   );
 
   const allItems = useMemo<CommandItem[]>(() => {
@@ -279,17 +267,12 @@ export function CommandPalette({
     }
 
     return results
-      .filter((item) => {
-        if (item.module === 'kastam') return isModuleEnabled('logistics');
-        return GATED_MODULES.has(item.module)
-          ? isModuleEnabled(item.module as CompanyModuleKey)
-          : true;
-      })
+      .filter((item) => canAccessModule(item.module))
       .slice(0, 18);
   }, [
     query,
     availableModuleCommands,
-    isModuleEnabled,
+    canAccessModule,
     salesOrders,
     workOrders,
     purchaseOrders,
