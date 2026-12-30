@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   BarChart,
   Bar,
@@ -10,7 +10,7 @@ import {
 } from 'recharts';
 import { ArrowRight, Database, Download, FileSpreadsheet, Search, X } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { DIVISIONS, resolveSalesOrderCurrency, ROLE_LABELS, type Division, type ModuleKey, type SalesOrder } from '../types/erp';
+import { resolveSalesOrderCurrency, ROLE_LABELS, type Division, type ModuleKey, type SalesOrder } from '../types/erp';
 import { downloadCsv } from '../utils/exportCsv';
 import { OrderDetailModal } from './OrderDetailModal';
 import {
@@ -67,6 +67,8 @@ export function OverviewModule({
     runSampleSeed,
     loadingData,
     isModuleEnabled,
+    activeDivisions,
+    canExportCsv,
   } = useErp();
 
   const [chartMode, setChartMode] = useState<'division' | 'stage'>('division');
@@ -74,6 +76,12 @@ export function OverviewModule({
   const [divisionFilter, setDivisionFilter] = useState<'All' | Division>('All');
   const [search, setSearch] = useState('');
   const [selectedOrder, setSelectedOrder] = useState<SalesOrder | null>(null);
+
+  useEffect(() => {
+    if (divisionFilter !== 'All' && !activeDivisions.includes(divisionFilter)) {
+      setDivisionFilter('All');
+    }
+  }, [activeDivisions, divisionFilter]);
 
   const metrics = useMemo(() => {
     const activeSOs = salesOrders.filter((s) => s.status !== 'Cancelled');
@@ -260,7 +268,7 @@ export function OverviewModule({
   ]);
 
   const divisionData = useMemo(() => {
-    return DIVISIONS.map((div) => {
+    return activeDivisions.map((div) => {
       const value = salesOrders
         .filter((s) => s.division === div && s.status !== 'Cancelled')
         .reduce((acc, s) => acc + s.totalAmount, 0);
@@ -274,7 +282,7 @@ export function OverviewModule({
               : 'Automation';
       return { name: shortName, value };
     });
-  }, [salesOrders]);
+  }, [salesOrders, activeDivisions]);
 
   const stageCounts = useMemo(() => {
     return O2C_STAGES.map((stage) => {
@@ -693,11 +701,11 @@ export function OverviewModule({
               className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
             >
               <option value="All">All Divisions</option>
-              {DIVISIONS.map((d) => (
+              {activeDivisions.map((d) => (
                 <option key={d} value={d}>{d}</option>
               ))}
             </select>
-            {filteredLedger.length > 0 && (
+            {canExportCsv && filteredLedger.length > 0 && (
               <button
                 type="button"
                 onClick={exportLedgerCsv}

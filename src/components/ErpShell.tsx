@@ -86,6 +86,7 @@ export function ErpShell() {
     dismissToast,
     salesOrders,
     workOrders,
+    purchaseRequisitions,
     purchaseOrders,
     materialPrices,
     shipments,
@@ -93,7 +94,7 @@ export function ErpShell() {
     invoices,
     customers,
     vendors,
-    companies,
+    accessibleCompanies,
     activeCompany,
     activeCompanyId,
     setActiveCompanyId,
@@ -111,8 +112,8 @@ export function ErpShell() {
   const [avatarFailed, setAvatarFailed] = useState(false);
 
   const enabledCompanies = useMemo(
-    () => companies.filter((c) => c.status === 'Enabled'),
-    [companies],
+    () => accessibleCompanies.filter((c) => c.status === 'Enabled'),
+    [accessibleCompanies],
   );
 
   const isNavModuleEnabled = useMemo(
@@ -150,8 +151,9 @@ export function ErpShell() {
     const salesQuotes = salesOrders.filter((s) => s.status === 'Quote' || s.status === 'Confirmed').length;
     const planningOpen = workOrders.filter((w) => w.status === 'Draft' || w.status === 'Released').length;
     const purchasingPending =
+      purchaseRequisitions.filter((pr) => pr.status === 'Pending PO').length +
       materialPrices.filter((m) => m.status === 'RFQ Open').length +
-      purchaseOrders.filter((p) => p.status === 'Draft').length;
+      purchaseOrders.filter((p) => p.status === 'Draft' || p.status === 'Pending Approval').length;
     const productionActive = workOrders.filter(
       (w) => w.status === 'In Production' || w.status === 'QA Inspection',
     ).length;
@@ -178,7 +180,7 @@ export function ErpShell() {
       companies: enabledCompanies.length || undefined,
       admin: adminApprovals || undefined,
     };
-  }, [salesOrders, workOrders, purchaseOrders, materialPrices, shipments, customsDeclarations, invoices, customers, vendors, enabledCompanies.length, isRealAdmin]);
+  }, [salesOrders, workOrders, purchaseRequisitions, purchaseOrders, materialPrices, shipments, customsDeclarations, invoices, customers, vendors, enabledCompanies.length, isRealAdmin]);
 
   const activeNav = NAV_ITEMS.find((n) => n.key === activeModule) || NAV_ITEMS[0];
 
@@ -301,7 +303,9 @@ export function ErpShell() {
         {isCompact ? (
           <button
             type="button"
-            onClick={() => handleSelectModule('companies')}
+            onClick={() => {
+              if (isRealAdmin) handleSelectModule('companies');
+            }}
             title={
               activeCompany
                 ? `${activeCompany.code} — ${activeCompany.name}`
@@ -381,18 +385,20 @@ export function ErpShell() {
                     No enabled companies yet.
                   </p>
                 )}
-                <div className="border-t border-slate-100 mt-1 pt-1 px-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCompanyMenuOpen(false);
-                      handleSelectModule('companies');
-                    }}
-                    className="w-full px-2.5 py-1.5 text-left text-xs font-medium text-[#1D4ED8] hover:bg-blue-50 rounded-md cursor-pointer"
-                  >
-                    Manage companies...
-                  </button>
-                </div>
+                {isRealAdmin && (
+                  <div className="border-t border-slate-100 mt-1 pt-1 px-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCompanyMenuOpen(false);
+                        handleSelectModule('companies');
+                      }}
+                      className="w-full px-2.5 py-1.5 text-left text-xs font-medium text-[#1D4ED8] hover:bg-blue-50 rounded-md cursor-pointer"
+                    >
+                      Manage companies...
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </>

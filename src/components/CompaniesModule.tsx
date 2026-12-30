@@ -72,6 +72,7 @@ export function CompaniesModule() {
     toggleCompanyStatus,
     toggleCompanyModule,
     setDefaultCompany,
+    canExportCsv,
     notify,
   } = useErp();
 
@@ -346,7 +347,7 @@ export function CompaniesModule() {
           </p>
         </div>
         <div className="flex items-center gap-2.5">
-          {filteredCompanies.length > 0 && (
+          {canExportCsv && filteredCompanies.length > 0 && (
             <button type="button" onClick={handleExportCsv} className={btnSecondary}>
               <Download className="w-3.5 h-3.5" />
               Export CSV

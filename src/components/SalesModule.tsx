@@ -1,9 +1,26 @@
-import React, { useMemo, useState } from 'react';
-import { Plus, Pencil, Trash2, CheckCircle2, Search, History, Check, X, Download } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Plus,
+  Pencil,
+  Trash2,
+  CheckCircle2,
+  Search,
+  History,
+  Check,
+  X,
+  Download,
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp,
+} from 'lucide-react';
 import { generateDocId, useErp } from '../context/ErpContext';
 import { downloadCsv } from '../utils/exportCsv';
 import {
-  DIVISIONS,
+  evaluateSalesOrderLeadTime,
+  getSalesOrderEntryDate,
+  getTodayIsoDate,
+} from '../utils/leadTimeCheck';
+import {
   resolveSalesOrderCurrency,
   type CompanyCurrency,
   type Customer,
@@ -31,7 +48,13 @@ export function SalesModule() {
     customers,
     salesOrders,
     boms,
+    inventory,
+    materialPrices,
+    vendors,
+    workOrders,
+    workCenters,
     auditLogs,
+    activeDivisions,
     profile,
     isRealAdmin,
     previewRole,
@@ -43,6 +66,7 @@ export function SalesModule() {
     approvePartyRecord,
     previewNextDocumentNumber,
     consumeDocumentNumber,
+    canExportCsv,
     notify,
   } = useErp();
 
@@ -62,14 +86,16 @@ export function SalesModule() {
     customerId: '',
     itemCode: '',
     partName: '',
-    division: 'CNC Machining' as Division,
+    division: activeDivisions[0] as Division,
     quantity: 1,
     unitPrice: 0,
     currency: 'USD' as CompanyCurrency,
-    deliveryDate: '2027-01-30',
+    deliveryDate: getTodayIsoDate(),
     notes: '',
     status: 'Quote' as SalesOrderStatus,
   });
+  const [leadTimeAck, setLeadTimeAck] = useState(false);
+  const [showMatBreakdown, setShowMatBreakdown] = useState(false);
 
   // Customer Modal State
   const [custModalOpen, setCustModalOpen] = useState(false);
@@ -84,10 +110,16 @@ export function SalesModule() {
     paymentTerms: 'Net 30',
     creditLimit: 100000,
     currency: 'USD' as Customer['currency'],
-    divisionFocus: 'CNC Machining' as Division,
+    divisionFocus: activeDivisions[0] as Division,
     status: 'Active' as Customer['status'],
   });
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (divisionFilter !== 'All' && !activeDivisions.includes(divisionFilter)) {
+      setDivisionFilter('All');
+    }
+  }, [activeDivisions, divisionFilter]);
 
   const filteredOrders = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -117,17 +149,59 @@ export function SalesModule() {
     });
   }, [customers, search, divisionFilter]);
 
+  const soEntryDate = useMemo(
+    () => (editingSo ? getSalesOrderEntryDate(editingSo) : getTodayIsoDate()),
+    [editingSo],
+  );
+
+  const leadTimeCheck = useMemo(
+    () =>
+      evaluateSalesOrderLeadTime({
+        itemCode: soForm.itemCode,
+        quantity: soForm.quantity,
+        orderDate: soEntryDate,
+        deliveryDate: soForm.deliveryDate,
+        boms,
+        inventory,
+        materialPrices,
+        vendors,
+        workOrders,
+        workCenters,
+        excludeSoId: editingSo?.id,
+      }),
+    [
+      soForm.itemCode,
+      soForm.quantity,
+      soForm.deliveryDate,
+      soEntryDate,
+      boms,
+      inventory,
+      materialPrices,
+      vendors,
+      workOrders,
+      workCenters,
+      editingSo?.id,
+    ],
+  );
+
   const openNewSo = () => {
     const defaultCust = customers[0];
+    const defaultBom = boms.find((b) => activeDivisions.includes(b.division)) || boms[0];
+    const defaultDiv =
+      defaultBom && activeDivisions.includes(defaultBom.division)
+        ? defaultBom.division
+        : activeDivisions[0];
     setEditingSo(null);
+    setLeadTimeAck(false);
+    setShowMatBreakdown(false);
     setSoForm({
       orderNumber: previewNextDocumentNumber('salesOrder').number,
       customerId: defaultCust?.id || '',
-      itemCode: boms[0]?.itemCode || 'FG-CNC-001',
-      partName: boms[0]?.partName || '',
-      division: boms[0]?.division || 'CNC Machining',
+      itemCode: defaultBom?.itemCode || 'FG-CNC-001',
+      partName: defaultBom?.partName || '',
+      division: defaultDiv,
       quantity: 1,
-      unitPrice: boms[0]?.sellingPrice || 500,
+      unitPrice: defaultBom?.sellingPrice || 500,
       currency: defaultCust?.currency || 'USD',
       deliveryDate: '2027-02-15',
       notes: '',
@@ -138,6 +212,8 @@ export function SalesModule() {
 
   const openEditSo = (so: SalesOrder) => {
     setEditingSo(so);
+    setLeadTimeAck(Boolean(so.leadTimeAcknowledged));
+    setShowMatBreakdown(false);
     setSoForm({
       orderNumber: so.orderNumber,
       customerId: so.customerId,
@@ -155,13 +231,14 @@ export function SalesModule() {
   };
 
   const handleBomPick = (code: string) => {
+    setLeadTimeAck(false);
     const found = boms.find((b) => b.itemCode === code);
     if (found) {
       setSoForm((prev) => ({
         ...prev,
         itemCode: found.itemCode,
         partName: found.partName,
-        division: found.division,
+        division: activeDivisions.includes(found.division) ? found.division : activeDivisions[0],
         unitPrice: found.sellingPrice,
       }));
     } else {
@@ -174,6 +251,10 @@ export function SalesModule() {
     const cust = customers.find((c) => c.id === soForm.customerId);
     if (!cust) {
       notify('error', 'Select an active customer from the Sales master registry first.');
+      return;
+    }
+    if (leadTimeCheck.isShort && !leadTimeAck) {
+      notify('error', 'Please acknowledge the lead time alert before saving this delivery date.');
       return;
     }
     setSaving(true);
@@ -193,18 +274,31 @@ export function SalesModule() {
         totalAmount,
         deliveryDate: soForm.deliveryDate.trim().slice(0, 32),
         notes: soForm.notes.trim().slice(0, 400),
+        leadTimeAlert: leadTimeCheck.isShort,
+        leadTimeAlertRemark: leadTimeCheck.isShort ? leadTimeCheck.alertRemark : '',
+        leadTimeAcknowledged: leadTimeCheck.isShort ? leadTimeAck : false,
         status: soForm.status,
       };
       if (editingSo) {
         await updateRecord('salesOrders', editingSo.id, payload);
-        notify('success', `Updated ${editingSo.orderNumber}.`);
+        notify(
+          'success',
+          leadTimeCheck.isShort
+            ? `Updated ${editingSo.orderNumber} with lead time alert remark.`
+            : `Updated ${editingSo.orderNumber}.`,
+        );
       } else {
         const finalOrderNumber = await consumeDocumentNumber('salesOrder', soForm.orderNumber);
         await createRecord('salesOrders', generateDocId('so'), {
           orderNumber: finalOrderNumber.trim().slice(0, 40),
           ...payload,
         });
-        notify('success', `Created ${finalOrderNumber}.`);
+        notify(
+          'success',
+          leadTimeCheck.isShort
+            ? `Created ${finalOrderNumber} with lead time alert for downstream departments.`
+            : `Created ${finalOrderNumber}.`,
+        );
       }
       setSoModalOpen(false);
     } catch (err) {
@@ -235,7 +329,7 @@ export function SalesModule() {
       paymentTerms: 'Net 30',
       creditLimit: 100000,
       currency: 'USD',
-      divisionFocus: 'CNC Machining',
+      divisionFocus: activeDivisions[0],
       status: 'Active',
     });
     setCustModalOpen(true);
@@ -312,15 +406,16 @@ export function SalesModule() {
           </p>
         </div>
         <div className="flex items-center gap-2.5">
-          {((tab === 'orders' && filteredOrders.length > 0) ||
-            (tab === 'customers' && filteredCustomers.length > 0)) && (
+          {canExportCsv &&
+            ((tab === 'orders' && filteredOrders.length > 0) ||
+              (tab === 'customers' && filteredCustomers.length > 0)) && (
             <button
               type="button"
               onClick={() => {
                 if (tab === 'orders') {
                   downloadCsv(
                     'forgeline-sales-orders',
-                    ['Order No', 'Customer', 'Item Code', 'Part Name', 'Division', 'Qty', 'Currency', 'Unit Price', 'Total', 'Due Date', 'Status'],
+                    ['Order No', 'Customer', 'Item Code', 'Part Name', 'Division', 'Qty', 'Currency', 'Unit Price', 'Total', 'Due Date', 'Status', 'Lead Time Remark'],
                     filteredOrders.map((so) => [
                       so.orderNumber,
                       so.customerName,
@@ -333,6 +428,7 @@ export function SalesModule() {
                       so.totalAmount,
                       so.deliveryDate,
                       so.status,
+                      so.leadTimeAlertRemark || '',
                     ]),
                   );
                 } else {
@@ -409,7 +505,7 @@ export function SalesModule() {
             className="px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
           >
             <option value="All">All Divisions</option>
-            {DIVISIONS.map((d) => (
+            {activeDivisions.map((d) => (
               <option key={d} value={d}>{d}</option>
             ))}
           </select>
@@ -460,7 +556,16 @@ export function SalesModule() {
                         {formatCurrency(so.totalAmount, resolveSalesOrderCurrency(so, customers))}
                       </td>
                       <td className="py-3 px-4 font-mono tabular-nums text-slate-600 whitespace-nowrap">
-                        {so.deliveryDate}
+                        <div>{so.deliveryDate}</div>
+                        {so.leadTimeAlert && (
+                          <div
+                            className="inline-flex items-center gap-1 text-[10px] font-sans font-medium text-amber-700 mt-0.5"
+                            title={so.leadTimeAlertRemark || 'Delivery date is shorter than required lead time'}
+                          >
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            <span>Lead Time Alert</span>
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-4">
                         <StatusText status={so.status} />
@@ -648,6 +753,7 @@ export function SalesModule() {
         title={editingSo ? `Edit ${editingSo.orderNumber}` : 'New Quotation / Sales Order'}
         subtitle="Select a registered customer and BOM item or enter custom line details."
         onClose={() => setSoModalOpen(false)}
+        maxWidth="max-w-2xl"
       >
         <form onSubmit={(e) => void saveSo(e)} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -708,7 +814,10 @@ export function SalesModule() {
                 onChange={(e) => setSoForm({ ...soForm, division: e.target.value as Division })}
                 className={inputCls}
               >
-                {DIVISIONS.map((d) => (
+                {editingSo && !activeDivisions.includes(soForm.division) && (
+                  <option value={soForm.division}>{soForm.division} (Inactive)</option>
+                )}
+                {activeDivisions.map((d) => (
                   <option key={d} value={d}>{d}</option>
                 ))}
               </select>
@@ -730,7 +839,10 @@ export function SalesModule() {
                 min={1}
                 required
                 value={soForm.quantity}
-                onChange={(e) => setSoForm({ ...soForm, quantity: Number(e.target.value) })}
+                onChange={(e) => {
+                  setLeadTimeAck(false);
+                  setSoForm({ ...soForm, quantity: Number(e.target.value) });
+                }}
                 className={`${inputCls} font-mono tabular-nums`}
               />
             </Field>
@@ -750,11 +862,173 @@ export function SalesModule() {
                 type="date"
                 required
                 value={soForm.deliveryDate}
-                onChange={(e) => setSoForm({ ...soForm, deliveryDate: e.target.value })}
+                onChange={(e) => {
+                  setLeadTimeAck(false);
+                  setSoForm({ ...soForm, deliveryDate: e.target.value });
+                }}
                 className={inputCls}
               />
             </Field>
           </div>
+
+          {/* Live Lead Time & Stock Check */}
+          {leadTimeCheck.hasBom ? (
+            <div
+              className={`rounded-xl border p-3.5 text-xs space-y-2.5 ${
+                leadTimeCheck.isShort
+                  ? 'bg-amber-50 border-amber-200 text-amber-950'
+                  : 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
+              }`}
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="flex items-start gap-2 min-w-0">
+                  {leadTimeCheck.isShort ? (
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  )}
+                  <div className="min-w-0">
+                    <p className="font-semibold">
+                      {leadTimeCheck.isShort
+                        ? `Lead Time Alert: Delivery in ${leadTimeCheck.availableDays}d is shorter than ${leadTimeCheck.totalRequiredDays}d required (short ${leadTimeCheck.shortfallDays}d)`
+                        : `Delivery Window OK: ${leadTimeCheck.availableDays}d available vs ${leadTimeCheck.totalRequiredDays}d required`}
+                    </p>
+                    <p className="text-[11px] opacity-90 mt-0.5">
+                      SO date <span className="font-mono">{leadTimeCheck.orderDate}</span> → Due{' '}
+                      <span className="font-mono">{leadTimeCheck.deliveryDate}</span> · Raw Mat:{' '}
+                      <span className="font-mono font-semibold">{leadTimeCheck.materialLeadTimeDays}d</span>{' '}
+                      {leadTimeCheck.allMaterialsCoveredByStock
+                        ? leadTimeCheck.materials.length > 0
+                          ? '(excluded — free warehouse stock covers order)'
+                          : '(no raw materials in BOM)'
+                        : leadTimeCheck.bottleneckMaterial
+                          ? `(${leadTimeCheck.bottleneckMaterial.itemCode} short ${leadTimeCheck.bottleneckMaterial.shortageQty} ${leadTimeCheck.bottleneckMaterial.uom})`
+                          : ''}{' '}
+                      + Prod:{' '}
+                      <span className="font-mono font-semibold">{leadTimeCheck.productionLeadTimeDays}d</span>
+                      {leadTimeCheck.totalRoutingHrs > 0 && ` (${leadTimeCheck.totalRoutingHrs}h routing)`}
+                    </p>
+                  </div>
+                </div>
+                {leadTimeCheck.isShort && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSoForm((prev) => ({ ...prev, deliveryDate: leadTimeCheck.suggestedDeliveryDate }));
+                      setLeadTimeAck(false);
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-medium bg-white border border-amber-300 text-amber-900 rounded-md hover:bg-amber-100 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Use {leadTimeCheck.suggestedDeliveryDate}
+                  </button>
+                )}
+              </div>
+
+              {leadTimeCheck.materials.length > 0 && (
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setShowMatBreakdown((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium underline cursor-pointer opacity-85 hover:opacity-100"
+                  >
+                    {showMatBreakdown ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                    {showMatBreakdown ? 'Hide' : 'View'} raw material stock check ({leadTimeCheck.materials.length} items)
+                  </button>
+                  {showMatBreakdown && (
+                    <div className="mt-2 bg-white/90 border border-slate-200 rounded-lg overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-[11px]">
+                        <thead>
+                          <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
+                            <th className="py-1.5 px-2.5">Material</th>
+                            <th className="py-1.5 px-2 text-right">Need</th>
+                            <th className="py-1.5 px-2 text-right">On-Hand</th>
+                            <th className="py-1.5 px-2 text-right">Committed</th>
+                            <th className="py-1.5 px-2 text-right">Free</th>
+                            <th className="py-1.5 px-2 text-right">Short</th>
+                            <th className="py-1.5 px-2.5">Pur. Lead</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 text-slate-800">
+                          {leadTimeCheck.materials.map((m) => (
+                            <tr key={m.itemCode}>
+                              <td className="py-1.5 px-2.5">
+                                <div className="font-mono font-medium">{m.itemCode}</div>
+                                <div className="text-[10px] text-slate-500 truncate max-w-[140px]">{m.partName}</div>
+                              </td>
+                              <td className="py-1.5 px-2 font-mono tabular-nums text-right">
+                                {m.requiredQty}
+                              </td>
+                              <td className="py-1.5 px-2 font-mono tabular-nums text-right">
+                                {m.inInventory ? m.onHandQty : '—'}
+                              </td>
+                              <td
+                                className="py-1.5 px-2 font-mono tabular-nums text-right"
+                                title={
+                                  m.committedWoNumbers.length > 0
+                                    ? `Committed to: ${m.committedWoNumbers.join(', ')}`
+                                    : m.reservedQty > 0
+                                      ? `Manual warehouse reserve: ${m.reservedQty}`
+                                      : 'No active commitments'
+                                }
+                              >
+                                {m.effectiveCommittedQty > 0 ? (
+                                  <span className="text-amber-700 font-medium">
+                                    {m.effectiveCommittedQty}
+                                  </span>
+                                ) : (
+                                  '0'
+                                )}
+                              </td>
+                              <td className="py-1.5 px-2 font-mono tabular-nums text-right">
+                                {m.freeAvailableQty}
+                              </td>
+                              <td className="py-1.5 px-2 font-mono tabular-nums text-right">
+                                {m.shortageQty > 0 ? (
+                                  <span className="text-red-700 font-semibold">{m.shortageQty}</span>
+                                ) : (
+                                  <span className="text-emerald-700">0</span>
+                                )}
+                              </td>
+                              <td className="py-1.5 px-2.5 whitespace-nowrap">
+                                {m.coveredByFreeStock ? (
+                                  <span className="text-emerald-700 font-medium">0d (in stock)</span>
+                                ) : (
+                                  <span className="text-amber-800 font-medium" title={m.leadTimeSource}>
+                                    +{m.leadTimeDays}d
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {leadTimeCheck.isShort && (
+                <label className="flex items-start gap-2 pt-2 border-t border-amber-200/80 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={leadTimeAck}
+                    onChange={(e) => setLeadTimeAck(e.target.checked)}
+                    className="mt-0.5 rounded border-amber-400 accent-amber-600"
+                  />
+                  <span className="text-[11px] font-medium text-amber-950">
+                    I acknowledge the delivery date is shorter than the required lead time and agree to include this alert as a remark for Planning, Production, Purchasing, and Logistics.
+                  </span>
+                </label>
+              )}
+            </div>
+          ) : (
+            soForm.itemCode.trim() && (
+              <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                No matching BOM found for <span className="font-mono">{soForm.itemCode}</span> — automatic raw material &amp; production lead time check is unavailable.
+              </p>
+            )
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Field label="Stage / Status" required>
               <select
@@ -787,8 +1061,20 @@ export function SalesModule() {
             <button type="button" onClick={() => setSoModalOpen(false)} className={btnSecondary}>
               Cancel
             </button>
-            <button type="submit" disabled={saving} className={btnPrimary}>
-              {saving ? 'Saving...' : editingSo ? 'Save Changes' : 'Create Order'}
+            <button
+              type="submit"
+              disabled={saving || (leadTimeCheck.isShort && !leadTimeAck)}
+              className={btnPrimary}
+            >
+              {saving
+                ? 'Saving...'
+                : editingSo
+                  ? leadTimeCheck.isShort
+                    ? 'Save with Alert'
+                    : 'Save Changes'
+                  : leadTimeCheck.isShort
+                    ? 'Create with Alert'
+                    : 'Create Order'}
             </button>
           </div>
         </form>
@@ -907,7 +1193,10 @@ export function SalesModule() {
                 }
                 className={inputCls}
               >
-                {DIVISIONS.map((d) => (
+                {editingCust && !activeDivisions.includes(custForm.divisionFocus) && (
+                  <option value={custForm.divisionFocus}>{custForm.divisionFocus} (Inactive)</option>
+                )}
+                {activeDivisions.map((d) => (
                   <option key={d} value={d}>{d}</option>
                 ))}
               </select>

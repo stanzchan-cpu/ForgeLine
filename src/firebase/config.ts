@@ -17,6 +17,7 @@ export function getSecondaryAuth(): Auth {
   return getAuth(secondaryApp);
 }
 
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const BOOTSTRAP_ADMIN_EMAIL = 'stanzchan@gmail.com';
 
 async function testConnection() {

@@ -1,4 +1,4 @@
-import { ArrowRight, CheckCircle2, Circle } from 'lucide-react';
+import { AlertTriangle, ArrowRight, CheckCircle2, Circle } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { resolveSalesOrderCurrency, type ModuleKey, type SalesOrder } from '../types/erp';
 import { buildBomTree } from '../utils/bomTree';
@@ -102,6 +102,17 @@ export function OrderDetailModal({
       maxWidth="max-w-3xl"
     >
       <div className="space-y-6">
+        {salesOrder.leadTimeAlert && salesOrder.leadTimeAlertRemark && (
+          <div className="flex items-start gap-2.5 px-4 py-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-950">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold">
+                Lead Time Alert {salesOrder.leadTimeAcknowledged ? '(Acknowledged by Sales)' : ''}
+              </p>
+              <p className="mt-0.5 text-[11px] text-amber-900">{salesOrder.leadTimeAlertRemark}</p>
+            </div>
+          </div>
+        )}
         {/* Financial Summary */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div className="bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5">
@@ -212,16 +223,23 @@ export function OrderDetailModal({
               ) : (
                 <div className="mt-1.5 space-y-1.5">
                   {linkedWos.map((w) => (
-                    <div key={w.id} className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <span className="font-mono text-slate-800">
-                        {w.woNumber} · {w.workCenter}
-                      </span>
-                      <span className="flex items-center gap-2">
-                        <span className="font-mono tabular-nums text-slate-500">
-                          {w.completedQty}/{w.quantity} pcs
+                    <div key={w.id} className="space-y-0.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <span className="font-mono text-slate-800">
+                          {w.woNumber} · {w.workCenter}
                         </span>
-                        <StatusText status={w.status} />
-                      </span>
+                        <span className="flex items-center gap-2">
+                          <span className="font-mono tabular-nums text-slate-500">
+                            {w.completedQty}/{w.quantity} pcs
+                          </span>
+                          <StatusText status={w.status} />
+                        </span>
+                      </div>
+                      {w.remarks && (
+                        <p className={`text-[10px] leading-snug ${w.leadTimeAlert ? 'text-amber-800 font-medium' : 'text-slate-500'}`}>
+                          {w.remarks}
+                        </p>
+                      )}
                     </div>
                   ))}
                 </div>

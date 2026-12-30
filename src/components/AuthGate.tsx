@@ -5,7 +5,7 @@ import { useErp } from '../context/ErpContext';
 const HERO_IMG = '/src/assets/images/erp_factory_hero_1798508457776.jpg';
 
 export function AuthGate({ children }: { children: React.ReactNode }) {
-  const { authReady, user, profile, signInGoogle, signInLocal, signOutUser } = useErp();
+  const { authReady, user, profile, hasNoAssignedCompanies, signInGoogle, signInLocal, signOutUser } = useErp();
   const [imgError, setImgError] = useState(false);
   const [busyGoogle, setBusyGoogle] = useState(false);
   const [busyLocal, setBusyLocal] = useState(false);
@@ -25,12 +25,37 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
 
   if (user && profile) {
     if (!profile.isActive) {
+      const isPendingApproval = profile.department === 'General' && profile.role === 'viewer';
       return (
         <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
           <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-8 text-center">
-            <h1 className="text-lg font-semibold text-slate-900">Account Deactivated</h1>
+            <h1 className="text-lg font-semibold text-slate-900">
+              {isPendingApproval ? 'Pending Admin Approval' : 'Account Deactivated'}
+            </h1>
             <p className="text-xs text-slate-600 mt-2 leading-relaxed">
-              Your account ({profile.displayName}) has been deactivated by an administrator. Please contact your system admin to restore access.
+              {isPendingApproval
+                ? `Welcome, ${profile.displayName}. Your account has been created and is waiting for an administrator to activate it and assign your company access.`
+                : `Your account (${profile.displayName}) has been deactivated by an administrator. Please contact your system admin to restore access.`}
+            </p>
+            <button
+              type="button"
+              onClick={() => void signOutUser()}
+              className="mt-6 inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sign Out
+            </button>
+          </div>
+        </div>
+      );
+    }
+    if (hasNoAssignedCompanies) {
+      return (
+        <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-8 text-center">
+            <h1 className="text-lg font-semibold text-slate-900">No Company Assigned</h1>
+            <p className="text-xs text-slate-600 mt-2 leading-relaxed">
+              Your account ({profile.displayName}) is active, but no enabled company has been assigned to you yet. Please ask your administrator to grant company access in Settings &amp; Users.
             </p>
             <button
               type="button"

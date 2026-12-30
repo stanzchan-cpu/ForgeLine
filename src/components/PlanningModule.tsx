@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Pencil, Trash2, CalendarCheck, Search, History, GitBranch } from 'lucide-react';
+import { Plus, Pencil, Trash2, CalendarCheck, Search, History, GitBranch, AlertTriangle, ClipboardList, ArrowRight } from 'lucide-react';
 import { generateDocId, useErp } from '../context/ErpContext';
 import {
-  DIVISIONS,
+  type CompanyCurrency,
   type Division,
   type SalesOrder,
   type WorkCenter,
@@ -11,6 +11,12 @@ import {
 } from '../types/erp';
 import { formatUserFriendlyError } from '../firebase/errors';
 import type { SubAssemblyRequirementRow } from '../utils/bomTree';
+import { combineWorkOrderRemarks } from '../utils/leadTimeCheck';
+import {
+  computeMaterialDemandPrompts,
+  subtractDaysIso,
+  type MaterialDemandPromptRow,
+} from '../utils/materialDemand';
 import { BomTreeExplorer } from './BomTreeExplorer';
 import {
   AuditDiffModal,
@@ -34,7 +40,13 @@ export function PlanningModule() {
     boms,
     inventory,
     materialPrices,
+    vendors,
+    purchaseRequisitions,
+    purchaseOrders,
     auditLogs,
+    profile,
+    activeCompany,
+    activeDivisions,
     canManage,
     canManageMaster,
     createRecord,
@@ -49,9 +61,33 @@ export function PlanningModule() {
   const canEditWorkCenters = canManageMaster('workCenters');
   const [historyTarget, setHistoryTarget] = useState<WorkCenter | null>(null);
   const [explosionWo, setExplosionWo] = useState<WorkOrder | null>(null);
-  const [tab, setTab] = useState<'workOrders' | 'workCenters'>('workOrders');
+  const [tab, setTab] = useState<'workOrders' | 'mrp' | 'workCenters'>('workOrders');
   const [search, setSearch] = useState('');
   const [saving, setSaving] = useState(false);
+
+  // Raise PR Modal
+  const [prModalOpen, setPrModalOpen] = useState(false);
+  const [prPromptSource, setPrPromptSource] = useState<MaterialDemandPromptRow | null>(null);
+  const [prForm, setPrForm] = useState({
+    prNumber: '',
+    linkedWoId: '',
+    linkedWoNumber: '',
+    salesOrderNumber: '',
+    itemCode: '',
+    materialName: '',
+    uom: 'PCS',
+    requiredQty: 0,
+    shortageQty: 0,
+    suggestedOrderQty: 1,
+    requiredDate: '',
+    leadTimeDays: 7,
+    preferredVendorId: '',
+    preferredVendorName: '',
+    estimatedUnitPrice: 0,
+    currency: (activeCompany?.currency || 'USD') as CompanyCurrency,
+    isUrgent: false,
+    notes: '',
+  });
 
   // Work Order Modal
   const [woModalOpen, setWoModalOpen] = useState(false);
@@ -63,13 +99,15 @@ export function PlanningModule() {
     customerName: 'Internal Stock',
     itemCode: '',
     partName: '',
-    division: 'CNC Machining' as Division,
+    division: activeDivisions[0] as Division,
     workCenter: '',
     quantity: 1,
     dueDate: '2027-01-25',
     priority: 'Standard' as WorkOrder['priority'],
     materialReady: false,
     assignedLead: 'Production Lead',
+    remarks: '',
+    leadTimeAlert: false,
     status: 'Released' as WorkOrderStatus,
   });
 
@@ -79,7 +117,7 @@ export function PlanningModule() {
   const [wcForm, setWcForm] = useState({
     code: '',
     name: '',
-    division: 'CNC Machining' as Division,
+    division: activeDivisions[0] as Division,
     machineType: '',
     hourlyRate: 110,
     dailyCapacityHrs: 16,
@@ -116,6 +154,139 @@ export function PlanningModule() {
     });
   }, [workCenters, search]);
 
+  const demandPrompts = useMemo(
+    () =>
+      computeMaterialDemandPrompts({
+        workOrders,
+        boms,
+        inventory,
+        materialPrices,
+        vendors,
+        workCenters,
+        purchaseRequisitions,
+        purchaseOrders,
+        defaultCurrency: activeCompany?.currency || 'USD',
+      }),
+    [
+      workOrders,
+      boms,
+      inventory,
+      materialPrices,
+      vendors,
+      workCenters,
+      purchaseRequisitions,
+      purchaseOrders,
+      activeCompany?.currency,
+    ],
+  );
+
+  const overdueDemandCount = useMemo(
+    () => demandPrompts.filter((d) => d.urgency === 'Overdue' || d.urgency === 'Order Today').length,
+    [demandPrompts],
+  );
+
+  const filteredDemandPrompts = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return demandPrompts;
+    return demandPrompts.filter(
+      (d) =>
+        d.itemCode.toLowerCase().includes(q) ||
+        d.materialName.toLowerCase().includes(q) ||
+        d.earliestWoNumber.toLowerCase().includes(q) ||
+        d.preferredVendorName.toLowerCase().includes(q),
+    );
+  }, [demandPrompts, search]);
+
+  const filteredPRs = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return [...purchaseRequisitions]
+      .filter((pr) => {
+        if (!q) return true;
+        return (
+          pr.prNumber.toLowerCase().includes(q) ||
+          pr.itemCode.toLowerCase().includes(q) ||
+          pr.materialName.toLowerCase().includes(q) ||
+          pr.linkedWoNumber.toLowerCase().includes(q) ||
+          pr.preferredVendorName.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => a.suggestedOrderByDate.localeCompare(b.suggestedOrderByDate));
+  }, [purchaseRequisitions, search]);
+
+  const openRaisePr = (row: MaterialDemandPromptRow) => {
+    setPrPromptSource(row);
+    setPrForm({
+      prNumber: previewNextDocumentNumber('purchaseRequisition').number,
+      linkedWoId: row.earliestWoId,
+      linkedWoNumber: row.earliestWoNumber,
+      salesOrderNumber: row.earliestSoNumber,
+      itemCode: row.itemCode,
+      materialName: row.materialName,
+      uom: row.uom,
+      requiredQty: row.totalRequiredQty,
+      shortageQty: row.shortageQty,
+      suggestedOrderQty: row.suggestedOrderQty,
+      requiredDate: row.requiredDate,
+      leadTimeDays: row.leadTimeDays,
+      preferredVendorId: row.preferredVendorId,
+      preferredVendorName: row.preferredVendorName,
+      estimatedUnitPrice: row.estimatedUnitPrice,
+      currency: row.currency,
+      isUrgent: row.urgency === 'Overdue' || row.urgency === 'Order Today',
+      notes: `Auto-prompted for ${row.linkedWoNumbers.join(', ')} (Required ${row.requiredDate} − ${row.leadTimeDays}d lead time).`,
+    });
+    setPrModalOpen(true);
+  };
+
+  const savePr = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      const qty = Math.max(1, Math.ceil(Number(prForm.suggestedOrderQty) || 1));
+      const unitPrice = Math.max(0, Number(prForm.estimatedUnitPrice) || 0);
+      const leadDays = Math.max(0, Math.ceil(Number(prForm.leadTimeDays) || 0));
+      const orderBy = subtractDaysIso(prForm.requiredDate, leadDays);
+      const selectedVendor = vendors.find((v) => v.id === prForm.preferredVendorId);
+      const finalPrNumber = await consumeDocumentNumber('purchaseRequisition', prForm.prNumber);
+      await createRecord('purchaseRequisitions', generateDocId('pr'), {
+        prNumber: finalPrNumber.trim().slice(0, 40),
+        linkedWoId: prForm.linkedWoId.trim().slice(0, 128),
+        linkedWoNumber: prForm.linkedWoNumber.trim().slice(0, 40),
+        salesOrderNumber: prForm.salesOrderNumber.trim().slice(0, 40),
+        itemCode: prForm.itemCode.trim().slice(0, 40),
+        materialName: prForm.materialName.trim().slice(0, 160),
+        uom: prForm.uom.trim().slice(0, 16) || 'PCS',
+        requiredQty: Math.max(0, Number(prForm.requiredQty) || 0),
+        suggestedOrderQty: qty,
+        shortageQty: Math.max(0, Number(prForm.shortageQty) || 0),
+        requiredDate: prForm.requiredDate.trim().slice(0, 32),
+        suggestedOrderByDate: orderBy.slice(0, 32),
+        leadTimeDays: leadDays,
+        preferredVendorId: selectedVendor?.id || prForm.preferredVendorId || '',
+        preferredVendorName: (
+          selectedVendor?.companyName ||
+          prForm.preferredVendorName ||
+          'Unassigned Supplier'
+        ).slice(0, 140),
+        estimatedUnitPrice: unitPrice,
+        estimatedTotal: Math.round(qty * unitPrice * 100) / 100,
+        currency: prForm.currency,
+        isUrgent: Boolean(prForm.isUrgent),
+        notes: prForm.notes.trim().slice(0, 400),
+        requestedBy: (profile?.displayName || 'Planner').slice(0, 120),
+        convertedPoId: '',
+        convertedPoNumber: '',
+        status: 'Pending PO',
+      });
+      notify('success', `Raised ${finalPrNumber}. Purchasing has been prompted to convert it to a PO.`);
+      setPrModalOpen(false);
+    } catch (err) {
+      notify('error', formatUserFriendlyError(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const openNewWo = (fromSo?: SalesOrder) => {
     const matchedBom = fromSo
       ? boms.find((b) => b.itemCode.toLowerCase() === fromSo.itemCode.toLowerCase())
@@ -134,13 +305,15 @@ export function PlanningModule() {
       customerName: fromSo?.customerName || 'Internal Stock',
       itemCode: fromSo?.itemCode || 'FG-CNC-410',
       partName: fromSo?.partName || '',
-      division: fromSo?.division || 'CNC Machining',
+      division: fromSo?.division || activeDivisions[0],
       workCenter: defaultWc,
       quantity: fromSo?.quantity || 1,
       dueDate: fromSo?.deliveryDate || '2027-01-25',
-      priority: 'Standard',
+      priority: fromSo?.leadTimeAlert ? 'Urgent' : 'Standard',
       materialReady: false,
       assignedLead: 'Raymond Goh',
+      remarks: combineWorkOrderRemarks(fromSo?.leadTimeAlertRemark, fromSo?.notes),
+      leadTimeAlert: Boolean(fromSo?.leadTimeAlert),
       status: 'Released',
     });
     setWoModalOpen(true);
@@ -163,12 +336,15 @@ export function PlanningModule() {
       priority: parentWo.priority,
       materialReady: false,
       assignedLead: parentWo.assignedLead,
+      remarks: (parentWo.remarks || '').slice(0, 500),
+      leadTimeAlert: Boolean(parentWo.leadTimeAlert),
       status: 'Released',
     });
     setWoModalOpen(true);
   };
 
   const openEditWo = (w: WorkOrder) => {
+    const linkedSo = salesOrders.find((s) => s.id === w.salesOrderId);
     setEditingWo(w);
     setWoForm({
       woNumber: w.woNumber,
@@ -184,6 +360,8 @@ export function PlanningModule() {
       priority: w.priority,
       materialReady: w.materialReady,
       assignedLead: w.assignedLead,
+      remarks: w.remarks ?? combineWorkOrderRemarks(linkedSo?.leadTimeAlertRemark, linkedSo?.notes),
+      leadTimeAlert: w.leadTimeAlert ?? Boolean(linkedSo?.leadTimeAlert),
       status: w.status,
     });
     setWoModalOpen(true);
@@ -201,6 +379,8 @@ export function PlanningModule() {
           priority: woForm.priority,
           materialReady: woForm.materialReady,
           assignedLead: woForm.assignedLead.trim().slice(0, 100),
+          remarks: woForm.remarks.trim().slice(0, 500),
+          leadTimeAlert: Boolean(woForm.leadTimeAlert),
           status: woForm.status,
         });
         notify('success', `Updated ${editingWo.woNumber}.`);
@@ -222,6 +402,8 @@ export function PlanningModule() {
           priority: woForm.priority,
           materialReady: woForm.materialReady,
           assignedLead: woForm.assignedLead.trim().slice(0, 100),
+          remarks: woForm.remarks.trim().slice(0, 500),
+          leadTimeAlert: Boolean(woForm.leadTimeAlert),
           status: woForm.status,
         });
         if (woForm.salesOrderId !== 'STANDALONE') {
@@ -244,7 +426,7 @@ export function PlanningModule() {
     setWcForm({
       code: previewNextDocumentNumber('workCenter').number,
       name: '',
-      division: 'CNC Machining',
+      division: activeDivisions[0],
       machineType: '',
       hourlyRate: 120,
       dailyCapacityHrs: 16,
@@ -308,7 +490,7 @@ export function PlanningModule() {
             Master production scheduling, work orders, and work center capacity master data.
           </p>
         </div>
-        {(tab === 'workOrders' ? canPlan : canEditWorkCenters) && (
+        {tab !== 'mrp' && (tab === 'workOrders' ? canPlan : canEditWorkCenters) && (
           <button
             type="button"
             onClick={() => (tab === 'workOrders' ? openNewWo() : openNewWc())}
@@ -320,11 +502,56 @@ export function PlanningModule() {
         )}
       </div>
 
-      {tab === 'workOrders' && !canPlan && (
-        <ReadOnlyNotice department="Planning Work Orders" ownerLabel="Planning Dept Head" />
+      {(tab === 'workOrders' || tab === 'mrp') && !canPlan && (
+        <ReadOnlyNotice department="Planning Work Orders & PRs" ownerLabel="Planning Department" />
       )}
       {tab === 'workCenters' && !canEditWorkCenters && (
         <ReadOnlyNotice department="Work Centers Master" ownerLabel="Work Centers" />
+      )}
+
+      {/* Material Demand PR Prompt Banner on Work Orders tab */}
+      {demandPrompts.length > 0 && tab === 'workOrders' && (
+        <div
+          className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-xl border ${
+            overdueDemandCount > 0
+              ? 'bg-red-50 border-red-200'
+              : 'bg-amber-50 border-amber-200'
+          }`}
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle
+              className={`w-4 h-4 shrink-0 mt-0.5 ${
+                overdueDemandCount > 0 ? 'text-red-600' : 'text-amber-600'
+              }`}
+            />
+            <div className="text-xs">
+              <p
+                className={`font-semibold ${
+                  overdueDemandCount > 0 ? 'text-red-900' : 'text-amber-900'
+                }`}
+              >
+                {demandPrompts.length} raw material{' '}
+                {demandPrompts.length === 1 ? 'item needs' : 'items need'} a Purchase Requisition (PR)
+                {overdueDemandCount > 0 ? ` — ${overdueDemandCount} overdue or due today` : ''}
+              </p>
+              <p
+                className={`mt-0.5 ${
+                  overdueDemandCount > 0 ? 'text-red-800/80' : 'text-amber-800/80'
+                }`}
+              >
+                Order-by dates are calculated backward from Work Order due dates minus supplier lead time (net of free stock, open PRs, and open POs).
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setTab('mrp')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-lg text-slate-900 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Review Material Demand
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
       )}
 
       {/* Confirmed SO Queue */}
@@ -337,24 +564,36 @@ export function PlanningModule() {
             {confirmedSOs.map((so) => (
               <div
                 key={so.id}
-                className="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-lg"
+                className={`flex flex-col gap-2 px-3.5 py-2.5 border rounded-lg ${
+                  so.leadTimeAlert
+                    ? 'bg-amber-50 border-amber-200'
+                    : 'bg-slate-50 border-slate-200'
+                }`}
               >
-                <div className="min-w-0">
-                  <p className="text-xs font-mono font-medium text-slate-900">
-                    {so.orderNumber} · {so.quantity} pcs
-                  </p>
-                  <p className="text-xs text-slate-600 truncate">
-                    {so.partName} ({so.division})
-                  </p>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-mono font-medium text-slate-900">
+                      {so.orderNumber} · {so.quantity} pcs · Due {so.deliveryDate}
+                    </p>
+                    <p className="text-xs text-slate-600 truncate">
+                      {so.partName} ({so.division})
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openNewWo(so)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#1D4ED8] bg-white border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <CalendarCheck className="w-3.5 h-3.5" />
+                    Plan WO
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => openNewWo(so)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#1D4ED8] bg-white border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <CalendarCheck className="w-3.5 h-3.5" />
-                  Plan WO
-                </button>
+                {so.leadTimeAlert && so.leadTimeAlertRemark && (
+                  <p className="flex items-start gap-1.5 text-[11px] text-amber-900 leading-snug">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                    <span>{so.leadTimeAlertRemark}</span>
+                  </p>
+                )}
               </div>
             ))}
           </div>
@@ -365,10 +604,15 @@ export function PlanningModule() {
         <ModuleTabs
           tabs={[
             { key: 'workOrders', label: 'Work Orders', count: workOrders.length },
+            {
+              key: 'mrp',
+              label: 'Material Demand & PRs',
+              count: demandPrompts.length > 0 ? demandPrompts.length : purchaseRequisitions.length,
+            },
             { key: 'workCenters', label: 'Work Centers Master', count: workCenters.length },
           ]}
           active={tab}
-          onChange={(k) => setTab(k as 'workOrders' | 'workCenters')}
+          onChange={(k) => setTab(k as 'workOrders' | 'mrp' | 'workCenters')}
         />
         <div className="relative">
           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -425,6 +669,23 @@ export function PlanningModule() {
                         <div className="text-[11px] text-slate-500">
                           {w.itemCode} · {w.division} · {w.materialReady ? 'Material Ready' : 'Awaiting Material'}
                         </div>
+                        {(() => {
+                          const linkedSo = salesOrders.find((s) => s.id === w.salesOrderId);
+                          const displayRemark = w.remarks || linkedSo?.leadTimeAlertRemark || '';
+                          const isAlert = Boolean(w.leadTimeAlert || linkedSo?.leadTimeAlert);
+                          if (!displayRemark) return null;
+                          return (
+                            <div
+                              className={`mt-1 flex items-start gap-1 text-[10px] leading-snug max-w-[300px] ${
+                                isAlert ? 'text-amber-800 font-medium' : 'text-slate-500'
+                              }`}
+                              title={displayRemark}
+                            >
+                              {isAlert && <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0 mt-0.5" />}
+                              <span className="line-clamp-2">{displayRemark}</span>
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="py-3 px-4 text-slate-700 whitespace-nowrap">{w.workCenter}</td>
                       <td className="py-3 px-4 font-mono tabular-nums text-right text-slate-900 whitespace-nowrap">
@@ -485,6 +746,213 @@ export function PlanningModule() {
             </div>
           </div>
         )
+      ) : tab === 'mrp' ? (
+        <div className="space-y-5">
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Backward-Scheduled Material Demand Prompts ({filteredDemandPrompts.length})
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Order-By Date = Earliest Work Order Due Date − Purchase Lead Time. Excludes free warehouse stock, pending PRs, and open POs.
+                </p>
+              </div>
+            </div>
+            {filteredDemandPrompts.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-500">
+                All active Work Orders are covered by available stock, pending PRs, or open POs. No new PR required right now.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
+                      <th className="py-2.5 px-4">Material</th>
+                      <th className="py-2.5 px-3">Needed For</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">Required Date</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Lead Time</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">Order By Date</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Req / Free / Open</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Raise Qty</th>
+                      <th className="py-2.5 px-3">Urgency</th>
+                      <th className="py-2.5 px-4 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-xs">
+                    {filteredDemandPrompts.map((row) => (
+                      <tr key={row.key} className="hover:bg-slate-50 transition-colors">
+                        <td className="py-3 px-4">
+                          <div className="font-medium text-slate-900">{row.materialName}</div>
+                          <div className="text-[11px] text-slate-500 font-mono">
+                            {row.itemCode} · {row.preferredVendorName}
+                          </div>
+                        </td>
+                        <td className="py-3 px-3 text-[11px] font-mono text-slate-700">
+                          <div>{row.earliestWoNumber}</div>
+                          {row.linkedWoNumbers.length > 1 && (
+                            <div className="text-slate-400">
+                              +{row.linkedWoNumbers.length - 1} more WO
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                          {row.requiredDate}
+                        </td>
+                        <td className="py-3 px-3 font-mono tabular-nums text-right text-slate-600 whitespace-nowrap">
+                          {row.leadTimeDays}d
+                        </td>
+                        <td className="py-3 px-3 font-mono tabular-nums whitespace-nowrap">
+                          <span
+                            className={
+                              row.urgency === 'Overdue'
+                                ? 'text-red-700 font-semibold'
+                                : row.urgency === 'Order Today'
+                                  ? 'text-amber-700 font-semibold'
+                                  : 'text-slate-900'
+                            }
+                          >
+                            {row.suggestedOrderByDate}
+                          </span>
+                          <div className="text-[10px] text-slate-400">
+                            {row.daysUntilOrderBy < 0
+                              ? `${Math.abs(row.daysUntilOrderBy)}d overdue`
+                              : row.daysUntilOrderBy === 0
+                                ? 'Today'
+                                : `In ${row.daysUntilOrderBy}d`}
+                          </div>
+                        </td>
+                        <td className="py-3 px-3 font-mono tabular-nums text-right text-[11px] text-slate-600 whitespace-nowrap">
+                          {row.totalRequiredQty} / {row.freeStockBeforeOrder} / {row.openPrQty + row.openPoQty}
+                        </td>
+                        <td className="py-3 px-3 font-mono tabular-nums text-right font-semibold text-slate-900 whitespace-nowrap">
+                          {row.suggestedOrderQty} {row.uom}
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <span
+                            className={`text-[11px] font-medium ${
+                              row.urgency === 'Overdue'
+                                ? 'text-red-700'
+                                : row.urgency === 'Order Today'
+                                  ? 'text-amber-700'
+                                  : row.urgency === 'Due Soon'
+                                    ? 'text-blue-700'
+                                    : 'text-slate-600'
+                            }`}
+                          >
+                            {row.urgency}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          {canPlan ? (
+                            <button
+                              type="button"
+                              onClick={() => openRaisePr(row)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-[#1D4ED8] rounded-md hover:bg-[#1E40AF] cursor-pointer"
+                            >
+                              <ClipboardList className="w-3.5 h-3.5" />
+                              Raise PR
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-slate-400">View only</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200">
+              <h2 className="text-sm font-semibold text-slate-900">
+                Purchase Requisitions Tracker ({filteredPRs.length})
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Raised PRs automatically prompt Purchasing to convert them into Purchase Orders.
+              </p>
+            </div>
+            {filteredPRs.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-500">
+                No Purchase Requisitions raised yet. Click <strong className="text-slate-700">Raise PR</strong> on any material demand prompt above.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
+                      <th className="py-2.5 px-4">PR No</th>
+                      <th className="py-2.5 px-3">Material & Linked WO</th>
+                      <th className="py-2.5 px-3">Suggested Vendor</th>
+                      <th className="py-2.5 px-3 text-right">Qty</th>
+                      <th className="py-2.5 px-3 text-right">Est. Total</th>
+                      <th className="py-2.5 px-3">Order By</th>
+                      <th className="py-2.5 px-3">Status / PO</th>
+                      <th className="py-2.5 px-4 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-xs">
+                    {filteredPRs.map((pr) => (
+                      <tr key={pr.id} className="hover:bg-slate-50 transition-colors">
+                        <td className="py-3 px-4 font-mono font-medium text-slate-900 whitespace-nowrap">
+                          {pr.prNumber}
+                          {pr.isUrgent && (
+                            <span className="block text-[10px] font-sans font-semibold text-red-700">
+                              Urgent
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3">
+                          <div className="font-medium text-slate-900">{pr.materialName}</div>
+                          <div className="text-[11px] text-slate-500 font-mono">
+                            {pr.itemCode} · {pr.linkedWoNumber || 'General'}
+                          </div>
+                        </td>
+                        <td className="py-3 px-3 text-slate-700">{pr.preferredVendorName}</td>
+                        <td className="py-3 px-3 font-mono tabular-nums text-right text-slate-900 whitespace-nowrap">
+                          {pr.suggestedOrderQty} {pr.uom}
+                        </td>
+                        <td className="py-3 px-3 font-mono tabular-nums text-right text-slate-700 whitespace-nowrap">
+                          {formatCurrency(pr.estimatedTotal, pr.currency)}
+                        </td>
+                        <td className="py-3 px-3 font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                          {pr.suggestedOrderByDate}
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <StatusText status={pr.status} />
+                          {pr.convertedPoNumber && (
+                            <div className="text-[10px] font-mono text-slate-500 mt-0.5">
+                              {pr.convertedPoNumber}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          {canPlan && pr.status === 'Pending PO' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void updateRecord('purchaseRequisitions', pr.id, {
+                                  status: 'Cancelled',
+                                })
+                                  .then(() => notify('success', `Cancelled ${pr.prNumber}.`))
+                                  .catch((e) => notify('error', formatUserFriendlyError(e)))
+                              }
+                              className="px-2 py-1 text-[11px] text-red-700 hover:bg-red-50 rounded cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
       ) : filteredWCs.length === 0 ? (
         <EmptyState
           title="No work centers defined"
@@ -596,7 +1064,10 @@ export function PlanningModule() {
                 onChange={(e) => setWoForm({ ...woForm, division: e.target.value as Division })}
                 className={inputCls}
               >
-                {DIVISIONS.map((d) => (
+                {editingWo && !activeDivisions.includes(woForm.division) && (
+                  <option value={woForm.division}>{woForm.division} (Inactive)</option>
+                )}
+                {activeDivisions.map((d) => (
                   <option key={d} value={d}>{d}</option>
                 ))}
               </select>
@@ -672,6 +1143,16 @@ export function PlanningModule() {
               </select>
             </Field>
           </div>
+          <Field label={woForm.leadTimeAlert ? 'Remarks / Lead Time Alert (Shared with All Departments)' : 'Remarks (Shared with Production, Purchasing & Logistics)'}>
+            <textarea
+              rows={2}
+              maxLength={500}
+              value={woForm.remarks}
+              onChange={(e) => setWoForm({ ...woForm, remarks: e.target.value })}
+              placeholder="Carry over Sales Order notes or lead time warnings..."
+              className={`${inputCls} ${woForm.leadTimeAlert ? 'border-amber-300 bg-amber-50/40' : ''}`}
+            />
+          </Field>
           <div className="flex items-center justify-between gap-4">
             <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
               <input
@@ -738,7 +1219,10 @@ export function PlanningModule() {
                 onChange={(e) => setWcForm({ ...wcForm, division: e.target.value as Division })}
                 className={inputCls}
               >
-                {DIVISIONS.map((d) => (
+                {editingWc && !activeDivisions.includes(wcForm.division) && (
+                  <option value={wcForm.division}>{wcForm.division} (Inactive)</option>
+                )}
+                {activeDivisions.map((d) => (
                   <option key={d} value={d}>{d}</option>
                 ))}
               </select>
@@ -838,6 +1322,195 @@ export function PlanningModule() {
             />
           );
         })()}
+      </Modal>
+      {/* Raise Purchase Requisition Modal */}
+      <Modal
+        open={prModalOpen}
+        title="Raise Purchase Requisition (PR)"
+        subtitle={
+          prPromptSource
+            ? `Backward-scheduled from ${prPromptSource.earliestWoNumber} (${prPromptSource.leadTimeSource})`
+            : 'Submit material demand to Purchasing for PO conversion.'
+        }
+        onClose={() => setPrModalOpen(false)}
+      >
+        <form onSubmit={(e) => void savePr(e)} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <Field label="PR Number" required>
+              <input
+                type="text"
+                required
+                value={prForm.prNumber}
+                onChange={(e) => setPrForm({ ...prForm, prNumber: e.target.value })}
+                className={`${inputCls} font-mono`}
+              />
+            </Field>
+            <Field label="Linked Work Order">
+              <input
+                type="text"
+                disabled
+                value={prForm.linkedWoNumber || 'General'}
+                className={`${inputCls} font-mono bg-slate-50 text-slate-600`}
+              />
+            </Field>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <Field label="Item Code" required>
+              <input
+                type="text"
+                required
+                disabled
+                value={prForm.itemCode}
+                className={`${inputCls} font-mono bg-slate-50 text-slate-600`}
+              />
+            </Field>
+            <div className="sm:col-span-2">
+              <Field label="Material Name" required>
+                <input
+                  type="text"
+                  required
+                  value={prForm.materialName}
+                  onChange={(e) => setPrForm({ ...prForm, materialName: e.target.value })}
+                  className={inputCls}
+                />
+              </Field>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <Field label="Required Date" required>
+              <input
+                type="date"
+                required
+                value={prForm.requiredDate}
+                onChange={(e) => setPrForm({ ...prForm, requiredDate: e.target.value })}
+                className={inputCls}
+              />
+            </Field>
+            <Field label="Lead Time (Days)" required>
+              <input
+                type="number"
+                min={0}
+                required
+                value={prForm.leadTimeDays}
+                onChange={(e) =>
+                  setPrForm({ ...prForm, leadTimeDays: Math.max(0, Number(e.target.value) || 0) })
+                }
+                className={`${inputCls} font-mono tabular-nums`}
+              />
+            </Field>
+            <Field label="Order By Date (Backward)">
+              <input
+                type="text"
+                disabled
+                value={subtractDaysIso(prForm.requiredDate, prForm.leadTimeDays)}
+                className={`${inputCls} font-mono bg-amber-50 border-amber-200 text-amber-900 font-semibold`}
+              />
+            </Field>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <Field label={`Order Qty (${prForm.uom})`} required>
+              <input
+                type="number"
+                min={1}
+                required
+                value={prForm.suggestedOrderQty}
+                onChange={(e) =>
+                  setPrForm({ ...prForm, suggestedOrderQty: Number(e.target.value) })
+                }
+                className={`${inputCls} font-mono tabular-nums`}
+              />
+            </Field>
+            <Field label={`Est. Unit Price (${prForm.currency})`} required>
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                required
+                value={prForm.estimatedUnitPrice}
+                onChange={(e) =>
+                  setPrForm({ ...prForm, estimatedUnitPrice: Number(e.target.value) })
+                }
+                className={`${inputCls} font-mono tabular-nums`}
+              />
+            </Field>
+            <Field label="Currency">
+              <select
+                value={prForm.currency}
+                onChange={(e) =>
+                  setPrForm({ ...prForm, currency: e.target.value as CompanyCurrency })
+                }
+                className={inputCls}
+              >
+                {(['USD', 'MYR', 'SGD', 'EUR', 'JPY'] as CompanyCurrency[]).map((cur) => (
+                  <option key={cur} value={cur}>
+                    {cur}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </div>
+          <Field label="Preferred Supplier">
+            <select
+              value={prForm.preferredVendorId}
+              onChange={(e) => {
+                const v = vendors.find((item) => item.id === e.target.value);
+                setPrForm({
+                  ...prForm,
+                  preferredVendorId: e.target.value,
+                  preferredVendorName: v?.companyName || '',
+                });
+              }}
+              className={inputCls}
+            >
+              <option value="">Unassigned (Purchasing to select)</option>
+              {vendors
+                .filter((v) => v.status !== 'Blocked')
+                .map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.companyName} ({v.leadTimeDays}d lead time)
+                  </option>
+                ))}
+            </select>
+          </Field>
+          <Field label="Notes for Purchasing">
+            <textarea
+              rows={2}
+              maxLength={400}
+              value={prForm.notes}
+              onChange={(e) => setPrForm({ ...prForm, notes: e.target.value })}
+              className={inputCls}
+            />
+          </Field>
+          <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={prForm.isUrgent}
+              onChange={(e) => setPrForm({ ...prForm, isUrgent: e.target.checked })}
+              className="rounded border-slate-300 text-red-600 focus:ring-red-500"
+            />
+            Flag as Urgent for Purchasing
+          </label>
+          <div className="flex items-center justify-between pt-3 border-t border-slate-200">
+            <span className="text-xs text-slate-500 font-mono">
+              Est. Total:{' '}
+              <strong className="text-slate-900">
+                {formatCurrency(
+                  Math.max(0, Number(prForm.suggestedOrderQty) || 0) *
+                    Math.max(0, Number(prForm.estimatedUnitPrice) || 0),
+                  prForm.currency,
+                )}
+              </strong>
+            </span>
+            <div className="flex items-center gap-2.5">
+              <button type="button" onClick={() => setPrModalOpen(false)} className={btnSecondary}>
+                Cancel
+              </button>
+              <button type="submit" disabled={saving} className={btnPrimary}>
+                {saving ? 'Submitting...' : 'Submit PR to Purchasing'}
+              </button>
+            </div>
+          </div>
+        </form>
       </Modal>
     </div>
   );

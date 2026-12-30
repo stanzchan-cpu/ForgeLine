@@ -101,10 +101,13 @@ export type ApprovalStatus = 'Pending Approval' | 'Approved' | 'Rejected';
 export type AuditEntityType =
   | MasterPermissionKey
   | 'materialPrices'
+  | 'purchaseRequisitions'
+  | 'purchaseOrders'
   | 'users'
   | 'companies'
   | 'documentSequences'
-  | 'customsDeclarations';
+  | 'customsDeclarations'
+  | 'securitySettings';
 export type AuditAction =
   | 'CREATE'
   | 'UPDATE'
@@ -126,6 +129,7 @@ export interface AuditLogEntry {
   changedFields: string[];
   beforeData: Record<string, unknown>;
   afterData: Record<string, unknown>;
+  companyId?: string;
   createdAt?: unknown;
 }
 
@@ -192,6 +196,7 @@ export interface Company extends BaseRecord {
 export type DocumentSequenceType =
   | 'salesOrder'
   | 'workOrder'
+  | 'purchaseRequisition'
   | 'purchaseOrder'
   | 'shipment'
   | 'invoice'
@@ -270,6 +275,85 @@ export interface BaseRecord {
   updatedAt?: unknown;
 }
 
+export type CompanyAccessMode = 'all' | 'restricted';
+
+export interface SecuritySettings {
+  requirePreApproval: boolean;
+  allowLocalLogin: boolean;
+  minPasswordLength: number;
+  requireStrongPassword: boolean;
+  sessionIdleTimeoutMinutes: number;
+  allowCsvExport: boolean;
+  restrictAuditLogsToAdmins: boolean;
+  poApprovalRequired: boolean;
+  poInternalCcEmail: string;
+  updatedBy?: string;
+  updatedAt?: unknown;
+}
+
+export const DEFAULT_SECURITY_SETTINGS: SecuritySettings = {
+  requirePreApproval: true,
+  allowLocalLogin: true,
+  minPasswordLength: 8,
+  requireStrongPassword: true,
+  sessionIdleTimeoutMinutes: 60,
+  allowCsvExport: true,
+  restrictAuditLogsToAdmins: true,
+  poApprovalRequired: true,
+  poInternalCcEmail: '',
+};
+
+export function validatePasswordPolicy(
+  password: string,
+  settings: SecuritySettings,
+): string | null {
+  const minLen = Math.max(6, Math.min(24, Number(settings.minPasswordLength) || 8));
+  if (!password || password.length < minLen) {
+    return `Password must be at least ${minLen} characters long.`;
+  }
+  if (settings.requireStrongPassword) {
+    const hasLetter = /[a-zA-Z]/.test(password);
+    const hasNumber = /\d/.test(password);
+    if (!hasLetter || !hasNumber) {
+      return 'Password must include both letters and numbers.';
+    }
+  }
+  return null;
+}
+
+export function canUserAccessCompany(
+  profile: UserProfile | null | undefined,
+  companyId: string | null | undefined,
+  isAdminOverride = false,
+): boolean {
+  if (!profile) return false;
+  if (isAdminOverride || profile.role === 'admin' || profile.department === 'Executive') {
+    return true;
+  }
+  if (!companyId) return false;
+  if (!profile.companyAccessMode || profile.companyAccessMode === 'all') {
+    return true;
+  }
+  return Array.isArray(profile.allowedCompanyIds) && profile.allowedCompanyIds.includes(companyId);
+}
+
+export function formatCompanyAccessSummary(
+  mode: CompanyAccessMode | undefined,
+  allowedIds: string[] | undefined,
+  companies: Company[],
+  isTargetAdmin = false,
+): string {
+  if (isTargetAdmin || !mode || mode === 'all') return 'All Companies';
+  const ids = Array.isArray(allowedIds) ? allowedIds : [];
+  if (ids.length === 0) return 'No Access';
+  const codes = ids
+    .map((id) => companies.find((c) => c.id === id)?.code)
+    .filter((code): code is string => Boolean(code));
+  if (codes.length === 0) return `${ids.length} assigned`;
+  if (codes.length <= 2) return codes.join(', ');
+  return `${codes.slice(0, 2).join(', ')} +${codes.length - 2}`;
+}
+
 export interface UserProfile {
   id: string;
   uid: string;
@@ -278,12 +362,52 @@ export interface UserProfile {
   role: UserRole;
   department: Department;
   isDepartmentHead?: boolean;
+  approvalLevel?: string;
+  approvalLimit?: number;
+  unlimitedApproval?: boolean;
   isActive: boolean;
   authProvider?: 'google' | 'password';
   username?: string;
   masterPermissions?: MasterPermissions;
+  companyAccessMode?: CompanyAccessMode;
+  allowedCompanyIds?: string[];
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export function canUserApproveAmount(
+  profile: UserProfile | null | undefined,
+  amount: number,
+  isAdminOverride = false,
+): boolean {
+  if (isAdminOverride) return true;
+  if (!profile || !profile.isActive) return false;
+  if (profile.role === 'admin' || profile.department === 'Executive') return true;
+  const isHead = deriveIsDepartmentHead(profile.role, profile.isDepartmentHead);
+  if (!isHead) return false;
+  if (profile.unlimitedApproval) return true;
+  if (typeof profile.approvalLimit !== 'number') return true;
+  return amount <= profile.approvalLimit;
+}
+
+export function formatApprovalLimitSummary(
+  isHead: boolean,
+  approvalLevel?: string,
+  approvalLimit?: number,
+  unlimitedApproval?: boolean,
+  currency = 'USD',
+  isTargetAdmin = false,
+): string {
+  if (isTargetAdmin) return 'Unlimited (Admin)';
+  if (!isHead) return 'No approval';
+  const lvl = approvalLevel?.trim();
+  if (unlimitedApproval || typeof approvalLimit !== 'number') {
+    return lvl ? `${lvl} · Unlimited` : 'Unlimited';
+  }
+  const formatted = `${currency} ${approvalLimit.toLocaleString('en-US', {
+    maximumFractionDigits: 0,
+  })}`;
+  return lvl ? `${lvl} · ≤ ${formatted}` : `≤ ${formatted}`;
 }
 
 export const LOCAL_USERNAME_DOMAIN = 'users.forgeline.app';
@@ -307,7 +431,12 @@ export interface UserInvite {
   role: UserRole;
   department: Department;
   isDepartmentHead?: boolean;
+  approvalLevel?: string;
+  approvalLimit?: number;
+  unlimitedApproval?: boolean;
   masterPermissions: MasterPermissions;
+  companyAccessMode?: CompanyAccessMode;
+  allowedCompanyIds?: string[];
   isActive: boolean;
   status: 'Pending Sign-In' | 'Accepted';
   invitedBy: string;
@@ -514,6 +643,9 @@ export interface SalesOrder extends BaseRecord {
   totalAmount: number;
   deliveryDate: string;
   notes: string;
+  leadTimeAlert?: boolean;
+  leadTimeAlertRemark?: string;
+  leadTimeAcknowledged?: boolean;
   status: SalesOrderStatus;
 }
 
@@ -550,11 +682,45 @@ export interface WorkOrder extends BaseRecord {
   priority: 'Standard' | 'High' | 'Urgent';
   materialReady: boolean;
   assignedLead: string;
+  remarks?: string;
+  leadTimeAlert?: boolean;
   status: WorkOrderStatus;
+}
+
+export type PurchaseRequisitionStatus = 'Pending PO' | 'Converted to PO' | 'Cancelled';
+
+export interface PurchaseRequisition extends BaseRecord {
+  prNumber: string;
+  linkedWoId: string;
+  linkedWoNumber: string;
+  salesOrderNumber: string;
+  itemCode: string;
+  materialName: string;
+  uom: string;
+  requiredQty: number;
+  suggestedOrderQty: number;
+  shortageQty: number;
+  requiredDate: string;
+  suggestedOrderByDate: string;
+  leadTimeDays: number;
+  preferredVendorId: string;
+  preferredVendorName: string;
+  estimatedUnitPrice: number;
+  estimatedTotal: number;
+  currency: CompanyCurrency;
+  isUrgent: boolean;
+  notes: string;
+  requestedBy: string;
+  convertedPoId: string;
+  convertedPoNumber: string;
+  status: PurchaseRequisitionStatus;
 }
 
 export type PurchaseOrderStatus =
   | 'Draft'
+  | 'Pending Approval'
+  | 'Approved'
+  | 'Rejected'
   | 'Issued'
   | 'Partially Received'
   | 'Received'
@@ -564,13 +730,26 @@ export interface PurchaseOrder extends BaseRecord {
   poNumber: string;
   vendorId: string;
   vendorName: string;
+  vendorEmail?: string;
   linkedWoId: string;
   linkedWoNumber: string;
+  linkedPrId?: string;
+  linkedPrNumber?: string;
   materialDesc: string;
   quantity: number;
   unitPrice: number;
+  currency?: CompanyCurrency;
   totalAmount: number;
   expectedDate: string;
+  submittedBy?: string;
+  approvedBy?: string;
+  approvedLevel?: string;
+  approvedAt?: string;
+  rejectionReason?: string;
+  ccEmail?: string;
+  emailedTo?: string;
+  issuedAt?: string;
+  notes?: string;
   status: PurchaseOrderStatus;
 }
 
@@ -725,13 +904,14 @@ export const PERMISSION_MATRIX = [
   { key: 'boms', label: 'Items & BOM Revisions', ownerRole: 'engineering_head' as UserRole, dept: 'Engineering', masterKey: 'boms' as MasterPermissionKey },
   { key: 'workCenters', label: 'Work Centers Master', ownerRole: 'planning_head' as UserRole, dept: 'Planning', masterKey: 'workCenters' as MasterPermissionKey },
   { key: 'workOrders', label: 'Work Orders & Schedule', ownerRole: 'planning_head' as UserRole, dept: 'Planning', masterKey: null },
+  { key: 'purchaseRequisitions', label: 'Purchase Requisitions (PR)', ownerRole: 'planning_head' as UserRole, dept: 'Planning', masterKey: null },
   { key: 'vendors', label: 'Vendors Master & Material Prices', ownerRole: 'purchasing_head' as UserRole, dept: 'Purchasing', masterKey: 'vendors' as MasterPermissionKey },
-  { key: 'purchaseOrders', label: 'Purchase Orders', ownerRole: 'purchasing_head' as UserRole, dept: 'Purchasing', masterKey: null },
+  { key: 'purchaseOrders', label: 'Purchase Orders (Value-Level Approval)', ownerRole: 'purchasing_head' as UserRole, dept: 'Purchasing', masterKey: null },
   { key: 'shifts', label: 'Shift Schedules Master', ownerRole: 'production_head' as UserRole, dept: 'Production', masterKey: 'shifts' as MasterPermissionKey },
   { key: 'shopFloor', label: 'Shop Floor Execution', ownerRole: 'production_head' as UserRole, dept: 'Production', masterKey: null },
   { key: 'inventory', label: 'Warehouse Inventory Master', ownerRole: 'logistics_head' as UserRole, dept: 'Logistics', masterKey: 'inventory' as MasterPermissionKey },
   { key: 'shipments', label: 'Shipments & Delivery Orders', ownerRole: 'logistics_head' as UserRole, dept: 'Logistics', masterKey: null },
   { key: 'financeTerms', label: 'Payment Terms & Tax Codes', ownerRole: 'finance_head' as UserRole, dept: 'Finance', masterKey: 'financeTerms' as MasterPermissionKey },
   { key: 'invoices', label: 'AR Invoices & Cash Receipts', ownerRole: 'finance_head' as UserRole, dept: 'Finance', masterKey: null },
-  { key: 'users', label: 'User Roles & Master Permissions', ownerRole: 'admin' as UserRole, dept: 'Executive', masterKey: null },
+  { key: 'users', label: 'User Roles, Approval Limits & Permissions', ownerRole: 'admin' as UserRole, dept: 'Executive', masterKey: null },
 ];

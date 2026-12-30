@@ -68,6 +68,7 @@ export function KastamModule() {
     createRecord,
     updateRecord,
     deleteRecord,
+    canExportCsv,
     notify,
   } = useErp();
 
@@ -738,10 +739,12 @@ export function KastamModule() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
-          <button type="button" onClick={handleExportCurrentCsv} className={btnSecondary}>
-            <Download className="w-3.5 h-3.5" />
-            Export CSV
-          </button>
+          {canExportCsv && (
+            <button type="button" onClick={handleExportCurrentCsv} className={btnSecondary}>
+              <Download className="w-3.5 h-3.5" />
+              Export CSV
+            </button>
+          )}
           <button type="button" onClick={() => setPrintOpen(true)} className={btnSecondary}>
             <Printer className="w-3.5 h-3.5" />
             Print / PDF
@@ -1460,10 +1463,12 @@ export function KastamModule() {
           </div>
 
           <div className="flex items-center justify-end gap-2.5">
-            <button type="button" onClick={handleExportCurrentCsv} className={btnSecondary}>
-              <Download className="w-3.5 h-3.5" />
-              Export CSV
-            </button>
+            {canExportCsv && (
+              <button type="button" onClick={handleExportCurrentCsv} className={btnSecondary}>
+                <Download className="w-3.5 h-3.5" />
+                Export CSV
+              </button>
+            )}
             <button type="button" onClick={() => window.print()} className={btnPrimary}>
               <Printer className="w-3.5 h-3.5" />
               Print / Save PDF

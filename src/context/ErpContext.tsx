@@ -29,6 +29,7 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import {
   auth,
@@ -44,6 +45,7 @@ import {
 } from '../firebase/errors';
 import {
   ALL_MASTER_PERMISSIONS,
+  DEFAULT_SECURITY_SETTINGS,
   EMPTY_MASTER_PERMISSIONS,
   MASTER_PERMISSION_KEYS,
   type ApprovalStatus,
@@ -52,12 +54,15 @@ import {
   type AuditLogEntry,
   type BOMItem,
   type Company,
+  type CompanyAccessMode,
   type CompanyEnabledModules,
   type CompanyModuleKey,
   type CompanyStatus,
+  DIVISIONS,
   type Customer,
   type CustomsDeclaration,
   type Department,
+  type Division,
   type DocumentDateFormat,
   type DocumentResetPolicy,
   type DocumentSeparator,
@@ -70,9 +75,11 @@ import {
   type MasterPermissions,
   type MaterialPriceQuote,
   type PurchaseOrder,
+  type PurchaseRequisition,
   ROLE_DEFAULT_MASTER_PERMISSIONS,
   ROLE_DEPARTMENT,
   type SalesOrder,
+  type SecuritySettings,
   type Shift,
   type Shipment,
   type UserInvite,
@@ -81,11 +88,14 @@ import {
   type Vendor,
   type WorkCenter,
   type WorkOrder,
+  canUserAccessCompany,
+  canUserApproveAmount,
   deriveIsDepartmentHead,
   emailToInviteId,
   isLocalUsernameEmail,
   resolveLoginEmail,
   resolveRoleFromDepartment,
+  validatePasswordPolicy,
 } from '../types/erp';
 import {
   buildDefaultSequenceConfig,
@@ -105,7 +115,14 @@ export interface ToastNotice {
   message: string;
 }
 
-const AUDITED_COLLECTIONS = new Set<string>([...MASTER_PERMISSION_KEYS, 'materialPrices', 'companies', 'customsDeclarations']);
+const AUDITED_COLLECTIONS = new Set<string>([
+  ...MASTER_PERMISSION_KEYS,
+  'materialPrices',
+  'purchaseRequisitions',
+  'purchaseOrders',
+  'companies',
+  'customsDeclarations',
+]);
 const ACTIVE_COMPANY_STORAGE_KEY = 'forgeline_active_company_id';
 const COMPANY_SCOPED_COLLECTIONS = new Set<string>([
   'customers',
@@ -118,6 +135,7 @@ const COMPANY_SCOPED_COLLECTIONS = new Set<string>([
   'financeTerms',
   'salesOrders',
   'workOrders',
+  'purchaseRequisitions',
   'purchaseOrders',
   'shipments',
   'invoices',
@@ -196,6 +214,12 @@ function getRecordLabel(collectionName: string, data: Record<string, unknown>, f
   if (collectionName === 'customsDeclarations') {
     return `${String(data.formType || '')} ${String(data.formNo || '')}`.trim().slice(0, 180) || fallbackId;
   }
+  if (collectionName === 'purchaseRequisitions') {
+    return `${String(data.prNumber || '')} ${String(data.itemCode || '')}`.trim().slice(0, 180) || fallbackId;
+  }
+  if (collectionName === 'purchaseOrders') {
+    return `${String(data.poNumber || '')} ${String(data.vendorName || '')}`.trim().slice(0, 180) || fallbackId;
+  }
   return `${String(data.code || '')} ${String(data.name || '')}`.trim().slice(0, 180) || fallbackId;
 }
 
@@ -234,16 +258,26 @@ interface ErpContextValue {
   financeTerms: FinanceTerm[];
   salesOrders: SalesOrder[];
   workOrders: WorkOrder[];
+  purchaseRequisitions: PurchaseRequisition[];
   purchaseOrders: PurchaseOrder[];
   shipments: Shipment[];
   invoices: Invoice[];
   customsDeclarations: CustomsDeclaration[];
   companies: Company[];
+  accessibleCompanies: Company[];
   activeCompany: Company | null;
   activeCompanyId: string | null;
+  activeDivisions: Division[];
+  isCompanyRestrictedUser: boolean;
+  hasNoAssignedCompanies: boolean;
   setActiveCompanyId: (companyId: string) => void;
   companyRecordCounts: Record<string, number>;
   documentSequences: DocumentSequence[];
+  securitySettings: SecuritySettings;
+  canExportCsv: boolean;
+  updateSecuritySettings: (
+    next: Omit<SecuritySettings, 'updatedBy' | 'updatedAt'>,
+  ) => Promise<void>;
   isModuleEnabled: (key: CompanyModuleKey) => boolean;
   usersList: UserProfile[];
   userInvites: UserInvite[];
@@ -257,6 +291,8 @@ interface ErpContextValue {
   refreshAll: () => Promise<void>;
   runSampleSeed: () => Promise<void>;
   canManage: (ownerRole: UserRole) => boolean;
+  canApproveDept: (ownerRole: UserRole) => boolean;
+  canApprovePoAmount: (amount: number) => boolean;
   canManageMaster: (key: MasterPermissionKey) => boolean;
   hasAnyMasterAccess: boolean;
   createRecord: <T extends Record<string, unknown>>(
@@ -287,7 +323,25 @@ interface ErpContextValue {
       isDepartmentHead: boolean;
       isActive: boolean;
       masterPermissions?: MasterPermissions;
+      companyAccessMode?: CompanyAccessMode;
+      allowedCompanyIds?: string[];
+      approvalLevel?: string;
+      approvalLimit?: number;
+      unlimitedApproval?: boolean;
     },
+  ) => Promise<void>;
+  updateUserApprovalSettings: (
+    targetUid: string,
+    input: {
+      approvalLevel: string;
+      approvalLimit: number;
+      unlimitedApproval: boolean;
+    },
+  ) => Promise<void>;
+  updateUserCompanyAccess: (
+    targetUid: string,
+    companyAccessMode: CompanyAccessMode,
+    allowedCompanyIds: string[],
   ) => Promise<void>;
   updateUserMasterPermission: (
     targetUid: string,
@@ -306,6 +360,11 @@ interface ErpContextValue {
     isDepartmentHead: boolean;
     isActive: boolean;
     masterPermissions: MasterPermissions;
+    companyAccessMode: CompanyAccessMode;
+    allowedCompanyIds: string[];
+    approvalLevel?: string;
+    approvalLimit?: number;
+    unlimitedApproval?: boolean;
   }) => Promise<void>;
   updateUserInvite: (
     inviteId: string,
@@ -314,8 +373,13 @@ interface ErpContextValue {
       department: Department;
       isDepartmentHead: boolean;
       masterPermissions: MasterPermissions;
+      companyAccessMode: CompanyAccessMode;
+      allowedCompanyIds: string[];
       isActive: boolean;
       status: 'Pending Sign-In' | 'Accepted';
+      approvalLevel?: string;
+      approvalLimit?: number;
+      unlimitedApproval?: boolean;
     },
   ) => Promise<void>;
   deleteUserInvite: (inviteId: string) => Promise<void>;
@@ -328,6 +392,11 @@ interface ErpContextValue {
     isDepartmentHead: boolean;
     isActive: boolean;
     masterPermissions: MasterPermissions;
+    companyAccessMode: CompanyAccessMode;
+    allowedCompanyIds: string[];
+    approvalLevel?: string;
+    approvalLimit?: number;
+    unlimitedApproval?: boolean;
   }) => Promise<void>;
   sendUserPasswordReset: (email: string) => Promise<void>;
   toggleCompanyStatus: (companyId: string, nextStatus: CompanyStatus) => Promise<void>;
@@ -391,12 +460,16 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
   const [rawFinanceTerms, setRawFinanceTerms] = useState<FinanceTerm[]>([]);
   const [rawSalesOrders, setRawSalesOrders] = useState<SalesOrder[]>([]);
   const [rawWorkOrders, setRawWorkOrders] = useState<WorkOrder[]>([]);
+  const [rawPurchaseRequisitions, setRawPurchaseRequisitions] = useState<PurchaseRequisition[]>([]);
   const [rawPurchaseOrders, setRawPurchaseOrders] = useState<PurchaseOrder[]>([]);
   const [rawShipments, setRawShipments] = useState<Shipment[]>([]);
   const [rawInvoices, setRawInvoices] = useState<Invoice[]>([]);
   const [rawCustomsDeclarations, setRawCustomsDeclarations] = useState<CustomsDeclaration[]>([]);
   const [rawDocumentSequences, setRawDocumentSequences] = useState<DocumentSequence[]>([]);
   const [companies, setCompanies] = useState<Company[]>([]);
+  const [securitySettings, setSecuritySettings] = useState<SecuritySettings>(
+    DEFAULT_SECURITY_SETTINGS,
+  );
   const [activeCompanyIdState, setActiveCompanyIdState] = useState<string | null>(() => {
     try {
       return window.localStorage.getItem(ACTIVE_COMPANY_STORAGE_KEY);
@@ -409,36 +482,74 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
 
-  const setActiveCompanyId = useCallback((companyId: string) => {
-    setActiveCompanyIdState(companyId);
-    try {
-      window.localStorage.setItem(ACTIVE_COMPANY_STORAGE_KEY, companyId);
-    } catch {
-      // Ignore storage errors inside restricted frames
-    }
-  }, []);
+  const isRealAdmin = useMemo(() => {
+    if (!user) return false;
+    if (user.email === BOOTSTRAP_ADMIN_EMAIL && user.emailVerified) return true;
+    return profile?.role === 'admin';
+  }, [user, profile]);
+
+  const isCompanyRestrictedUser = useMemo(() => {
+    if (isRealAdmin) return false;
+    return profile?.companyAccessMode === 'restricted';
+  }, [isRealAdmin, profile]);
+
+  const accessibleCompanies = useMemo<Company[]>(() => {
+    if (isRealAdmin) return companies;
+    return companies.filter(
+      (c) => c.status === 'Enabled' && canUserAccessCompany(profile, c.id, false),
+    );
+  }, [companies, isRealAdmin, profile]);
+
+  const hasNoAssignedCompanies = useMemo(() => {
+    if (!profile || !profile.isActive || isRealAdmin) return false;
+    if (profile.companyAccessMode !== 'restricted') return false;
+    return !Array.isArray(profile.allowedCompanyIds) || profile.allowedCompanyIds.length === 0;
+  }, [profile, isRealAdmin]);
+
+  const setActiveCompanyId = useCallback(
+    (companyId: string) => {
+      if (!isRealAdmin && !canUserAccessCompany(profile, companyId, false)) {
+        return;
+      }
+      setActiveCompanyIdState(companyId);
+      try {
+        window.localStorage.setItem(ACTIVE_COMPANY_STORAGE_KEY, companyId);
+      } catch {
+        // Ignore storage errors inside restricted frames
+      }
+    },
+    [isRealAdmin, profile],
+  );
 
   const defaultCompany = useMemo<Company | null>(() => {
-    if (companies.length === 0) return null;
-    return companies.find((c) => c.isDefault) || companies[0];
-  }, [companies]);
+    if (accessibleCompanies.length === 0) return null;
+    return accessibleCompanies.find((c) => c.isDefault) || accessibleCompanies[0];
+  }, [accessibleCompanies]);
 
   const activeCompany = useMemo<Company | null>(() => {
-    if (companies.length === 0) return null;
+    if (accessibleCompanies.length === 0) return null;
     if (activeCompanyIdState) {
-      const exact = companies.find((c) => c.id === activeCompanyIdState);
+      const exact = accessibleCompanies.find((c) => c.id === activeCompanyIdState);
       if (exact && exact.status === 'Enabled') return exact;
     }
-    const firstEnabled = companies.find((c) => c.status === 'Enabled');
+    const firstEnabled = accessibleCompanies.find((c) => c.status === 'Enabled');
     if (firstEnabled) return firstEnabled;
     if (activeCompanyIdState) {
-      const fallbackExact = companies.find((c) => c.id === activeCompanyIdState);
+      const fallbackExact = accessibleCompanies.find((c) => c.id === activeCompanyIdState);
       if (fallbackExact) return fallbackExact;
     }
     return defaultCompany;
-  }, [companies, activeCompanyIdState, defaultCompany]);
+  }, [accessibleCompanies, activeCompanyIdState, defaultCompany]);
 
   const activeCompanyId = activeCompany?.id ?? null;
+
+  const activeDivisions = useMemo<Division[]>(() => {
+    const configured = activeCompany?.divisions;
+    if (configured && configured.length > 0) {
+      return DIVISIONS.filter((d) => configured.includes(d));
+    }
+    return DIVISIONS;
+  }, [activeCompany]);
 
   const isModuleEnabled = useCallback(
     (key: CompanyModuleKey): boolean => {
@@ -471,6 +582,10 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
   const financeTerms = useMemo(() => scopeList(rawFinanceTerms), [rawFinanceTerms, scopeList]);
   const salesOrders = useMemo(() => scopeList(rawSalesOrders), [rawSalesOrders, scopeList]);
   const workOrders = useMemo(() => scopeList(rawWorkOrders), [rawWorkOrders, scopeList]);
+  const purchaseRequisitions = useMemo(
+    () => scopeList(rawPurchaseRequisitions),
+    [rawPurchaseRequisitions, scopeList],
+  );
   const purchaseOrders = useMemo(() => scopeList(rawPurchaseOrders), [rawPurchaseOrders, scopeList]);
   const shipments = useMemo(() => scopeList(rawShipments), [rawShipments, scopeList]);
   const invoices = useMemo(() => scopeList(rawInvoices), [rawInvoices, scopeList]);
@@ -498,6 +613,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       rawFinanceTerms,
       rawSalesOrders,
       rawWorkOrders,
+      rawPurchaseRequisitions,
       rawPurchaseOrders,
       rawShipments,
       rawInvoices,
@@ -522,6 +638,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     rawFinanceTerms,
     rawSalesOrders,
     rawWorkOrders,
+    rawPurchaseRequisitions,
     rawPurchaseOrders,
     rawShipments,
     rawInvoices,
@@ -542,11 +659,10 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     [dismissToast],
   );
 
-  const isRealAdmin = useMemo(() => {
-    if (!user) return false;
-    if (user.email === BOOTSTRAP_ADMIN_EMAIL && user.emailVerified) return true;
-    return profile?.role === 'admin';
-  }, [user, profile]);
+  const canExportCsv = useMemo(() => {
+    if (isRealAdmin) return true;
+    return Boolean(securitySettings.allowCsvExport);
+  }, [isRealAdmin, securitySettings.allowCsvExport]);
 
   const effectiveRole: UserRole = useMemo(() => {
     if (isRealAdmin && previewRole) return previewRole;
@@ -556,9 +672,48 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
 
   const canManage = useCallback(
     (ownerRole: UserRole) => {
-      return effectiveRole === 'admin' || effectiveRole === ownerRole;
+      if (isRealAdmin && previewRole) {
+        return previewRole === 'admin' || previewRole === ownerRole;
+      }
+      if (effectiveRole === 'admin' || effectiveRole === ownerRole) return true;
+      if (!profile || !profile.isActive) return false;
+      const targetDept = ROLE_DEPARTMENT[ownerRole];
+      return Boolean(targetDept && targetDept !== 'General' && profile.department === targetDept);
     },
-    [effectiveRole],
+    [isRealAdmin, previewRole, effectiveRole, profile],
+  );
+
+  const canApproveDept = useCallback(
+    (ownerRole: UserRole) => {
+      if (isRealAdmin && previewRole) {
+        return previewRole === 'admin' || previewRole === ownerRole;
+      }
+      if (effectiveRole === 'admin') return true;
+      if (!profile || !profile.isActive) return false;
+      const targetDept = ROLE_DEPARTMENT[ownerRole];
+      return (
+        effectiveRole === ownerRole ||
+        (Boolean(targetDept && targetDept !== 'General') &&
+          profile.department === targetDept &&
+          deriveIsDepartmentHead(profile.role, profile.isDepartmentHead))
+      );
+    },
+    [isRealAdmin, previewRole, effectiveRole, profile],
+  );
+
+  const canApprovePoAmount = useCallback(
+    (amount: number) => {
+      if (isRealAdmin && previewRole) {
+        return previewRole === 'admin' || previewRole === 'purchasing_head';
+      }
+      if (isRealAdmin) return true;
+      if (!profile || !profile.isActive) return false;
+      const inPurchasing =
+        profile.department === 'Purchasing' || profile.role === 'purchasing_head';
+      if (!inPurchasing) return false;
+      return canUserApproveAmount(profile, amount, false);
+    },
+    [isRealAdmin, previewRole, profile],
   );
 
   const canManageMaster = useCallback(
@@ -626,13 +781,14 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
           changedFields,
           beforeData,
           afterData,
+          ...(activeCompanyId ? { companyId: activeCompanyId } : {}),
           createdAt: serverTimestamp(),
         });
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, `auditLogs/${logId}`);
       }
     },
-    [user, profile, isRealAdmin],
+    [user, profile, isRealAdmin, activeCompanyId],
   );
 
   const getLocalRecord = useCallback(
@@ -658,6 +814,10 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
           return lookup(rawFinanceTerms);
         case 'companies':
           return lookup(companies);
+        case 'purchaseRequisitions':
+          return lookup(rawPurchaseRequisitions);
+        case 'purchaseOrders':
+          return lookup(rawPurchaseOrders);
         case 'customsDeclarations':
           return lookup(rawCustomsDeclarations);
         case 'users':
@@ -666,23 +826,136 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
           return null;
       }
     },
-    [rawCustomers, rawVendors, rawMaterialPrices, rawBoms, rawWorkCenters, rawShifts, rawInventory, rawFinanceTerms, companies, rawCustomsDeclarations, usersList],
+    [
+      rawCustomers,
+      rawVendors,
+      rawMaterialPrices,
+      rawBoms,
+      rawWorkCenters,
+      rawShifts,
+      rawInventory,
+      rawFinanceTerms,
+      companies,
+      rawPurchaseRequisitions,
+      rawPurchaseOrders,
+      rawCustomsDeclarations,
+      usersList,
+    ],
   );
 
-  const fetchCollection = useCallback(async <T,>(colName: string): Promise<T[]> => {
-    try {
-      const q = query(collection(db, colName), limit(100));
-      const snap = await getDocs(q);
-      return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as T);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, colName);
-    }
+  const fetchCollection = useCallback(
+    async <T,>(colName: string, companyFilterId?: string | null): Promise<T[]> => {
+      try {
+        const q = companyFilterId
+          ? query(
+              collection(db, colName),
+              where('companyId', '==', companyFilterId),
+              limit(100),
+            )
+          : query(collection(db, colName), limit(100));
+        const snap = await getDocs(q);
+        return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as T);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, colName);
+      }
+    },
+    [],
+  );
+
+  const clearWorkspaceData = useCallback(() => {
+    setRawCustomers([]);
+    setRawVendors([]);
+    setRawMaterialPrices([]);
+    setRawBoms([]);
+    setRawWorkCenters([]);
+    setRawShifts([]);
+    setRawInventory([]);
+    setRawFinanceTerms([]);
+    setRawSalesOrders([]);
+    setRawWorkOrders([]);
+    setRawPurchaseRequisitions([]);
+    setRawPurchaseOrders([]);
+    setRawShipments([]);
+    setRawInvoices([]);
+    setRawCustomsDeclarations([]);
+    setRawDocumentSequences([]);
+    setCompanies([]);
+    setUsersList([]);
+    setUserInvites([]);
+    setAuditLogs([]);
   }, []);
 
   const refreshAll = useCallback(async () => {
-    if (!user) return;
+    if (!user || !profile) return;
+    if (!profile.isActive && !isRealAdmin) {
+      clearWorkspaceData();
+      return;
+    }
+
     setLoadingData(true);
     try {
+      // Load workspace security settings (fallback safely to defaults if not configured yet)
+      let loadedSettings: SecuritySettings = DEFAULT_SECURITY_SETTINGS;
+      try {
+        const secSnap = await getDoc(doc(db, 'securitySettings', 'global'));
+        if (secSnap.exists()) {
+          loadedSettings = {
+            ...DEFAULT_SECURITY_SETTINGS,
+            ...(secSnap.data() as Partial<SecuritySettings>),
+          };
+        }
+      } catch {
+        loadedSettings = DEFAULT_SECURITY_SETTINGS;
+      }
+      setSecuritySettings(loadedSettings);
+
+      // Enforce disabled local password login for non-admin accounts
+      if (!isRealAdmin && profile.authProvider === 'password' && !loadedSettings.allowLocalLogin) {
+        clearWorkspaceData();
+        notify('error', 'Local password sign-in has been disabled by your administrator.');
+        await signOut(auth);
+        return;
+      }
+
+      // Fetch companies allowed for this user
+      let companyData: Company[] = [];
+      let companyQueryFilter: string | null = null;
+      if (isCompanyRestrictedUser) {
+        const allowedIds = Array.isArray(profile.allowedCompanyIds)
+          ? profile.allowedCompanyIds.filter(Boolean)
+          : [];
+        if (allowedIds.length === 0) {
+          clearWorkspaceData();
+          setIsSeeded(false);
+          return;
+        }
+        const snaps = await Promise.all(
+          allowedIds.map(async (cid) => {
+            try {
+              return await getDoc(doc(db, 'companies', cid));
+            } catch {
+              return null;
+            }
+          }),
+        );
+        companyData = snaps
+          .filter((s): s is NonNullable<typeof s> => Boolean(s && s.exists()))
+          .map((s) => ({ id: s.id, ...s.data() }) as Company)
+          .filter((c) => c.status === 'Enabled');
+        if (companyData.length === 0) {
+          clearWorkspaceData();
+          setIsSeeded(false);
+          return;
+        }
+        const chosen =
+          (activeCompanyIdState && companyData.find((c) => c.id === activeCompanyIdState)) ||
+          companyData.find((c) => c.isDefault) ||
+          companyData[0];
+        companyQueryFilter = chosen.id;
+      } else {
+        companyData = await fetchCollection<Company>('companies');
+      }
+
       const [
         custData,
         vendData,
@@ -694,30 +967,30 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         termData,
         soData,
         woData,
+        prData,
         poData,
         shipData,
         invoiceData,
         customsData,
-        companyData,
         seqData,
         metaSnap,
       ] = await Promise.all([
-        fetchCollection<Customer>('customers'),
-        fetchCollection<Vendor>('vendors'),
-        fetchCollection<MaterialPriceQuote>('materialPrices'),
-        fetchCollection<BOMItem>('boms'),
-        fetchCollection<WorkCenter>('workCenters'),
-        fetchCollection<Shift>('shifts'),
-        fetchCollection<InventoryItem>('inventory'),
-        fetchCollection<FinanceTerm>('financeTerms'),
-        fetchCollection<SalesOrder>('salesOrders'),
-        fetchCollection<WorkOrder>('workOrders'),
-        fetchCollection<PurchaseOrder>('purchaseOrders'),
-        fetchCollection<Shipment>('shipments'),
-        fetchCollection<Invoice>('invoices'),
-        fetchCollection<CustomsDeclaration>('customsDeclarations'),
-        fetchCollection<Company>('companies'),
-        fetchCollection<DocumentSequence>('documentSequences'),
+        fetchCollection<Customer>('customers', companyQueryFilter),
+        fetchCollection<Vendor>('vendors', companyQueryFilter),
+        fetchCollection<MaterialPriceQuote>('materialPrices', companyQueryFilter),
+        fetchCollection<BOMItem>('boms', companyQueryFilter),
+        fetchCollection<WorkCenter>('workCenters', companyQueryFilter),
+        fetchCollection<Shift>('shifts', companyQueryFilter),
+        fetchCollection<InventoryItem>('inventory', companyQueryFilter),
+        fetchCollection<FinanceTerm>('financeTerms', companyQueryFilter),
+        fetchCollection<SalesOrder>('salesOrders', companyQueryFilter),
+        fetchCollection<WorkOrder>('workOrders', companyQueryFilter),
+        fetchCollection<PurchaseRequisition>('purchaseRequisitions', companyQueryFilter),
+        fetchCollection<PurchaseOrder>('purchaseOrders', companyQueryFilter),
+        fetchCollection<Shipment>('shipments', companyQueryFilter),
+        fetchCollection<Invoice>('invoices', companyQueryFilter),
+        fetchCollection<CustomsDeclaration>('customsDeclarations', companyQueryFilter),
+        fetchCollection<DocumentSequence>('documentSequences', companyQueryFilter),
         getDoc(doc(db, 'meta', 'seedStatus')),
       ]);
 
@@ -731,6 +1004,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       setRawFinanceTerms(termData);
       setRawSalesOrders(soData);
       setRawWorkOrders(woData);
+      setRawPurchaseRequisitions(prData);
       setRawPurchaseOrders(poData);
       setRawShipments(shipData);
       setRawInvoices(invoiceData);
@@ -744,7 +1018,9 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       );
       setIsSeeded(metaSnap.exists() && Boolean(metaSnap.data()?.seeded));
 
-      if (hasAnyRealMasterAccess) {
+      const canReadAudit =
+        isRealAdmin || (hasAnyRealMasterAccess && !loadedSettings.restrictAuditLogsToAdmins);
+      if (canReadAudit) {
         try {
           const audQuery = query(
             collection(db, 'auditLogs'),
@@ -783,7 +1059,17 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setLoadingData(false);
     }
-  }, [user, isRealAdmin, hasAnyRealMasterAccess, fetchCollection, notify]);
+  }, [
+    user,
+    profile,
+    isRealAdmin,
+    isCompanyRestrictedUser,
+    activeCompanyIdState,
+    hasAnyRealMasterAccess,
+    fetchCollection,
+    clearWorkspaceData,
+    notify,
+  ]);
 
   const ensureUserProfile = useCallback(async (firebaseUser: User): Promise<UserProfile | null> => {
     const ref = doc(db, 'users', firebaseUser.uid);
@@ -842,9 +1128,22 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
               claimedInvite.data.role,
               claimedInvite.data.isDepartmentHead,
             ),
+            ...(claimedInvite.data.approvalLevel !== undefined
+              ? { approvalLevel: claimedInvite.data.approvalLevel }
+              : {}),
+            ...(claimedInvite.data.approvalLimit !== undefined
+              ? { approvalLimit: claimedInvite.data.approvalLimit }
+              : {}),
+            ...(claimedInvite.data.unlimitedApproval !== undefined
+              ? { unlimitedApproval: Boolean(claimedInvite.data.unlimitedApproval) }
+              : {}),
             isActive: Boolean(claimedInvite.data.isActive),
             authProvider: 'google' as const,
             masterPermissions: claimedInvite.data.masterPermissions,
+            companyAccessMode: claimedInvite.data.companyAccessMode || 'all',
+            allowedCompanyIds: Array.isArray(claimedInvite.data.allowedCompanyIds)
+              ? claimedInvite.data.allowedCompanyIds
+              : [],
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           }
@@ -855,11 +1154,13 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
             role: isBootstrap ? 'admin' : 'viewer',
             department: isBootstrap ? 'Executive' : 'General',
             isDepartmentHead: isBootstrap,
-            isActive: true,
+            isActive: isBootstrap ? true : false,
             authProvider: 'google' as const,
             masterPermissions: isBootstrap
               ? { ...ALL_MASTER_PERMISSIONS }
               : { ...EMPTY_MASTER_PERMISSIONS },
+            companyAccessMode: isBootstrap ? ('all' as const) : ('restricted' as const),
+            allowedCompanyIds: [] as string[],
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           };
@@ -899,36 +1200,41 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         }
       } else {
         setProfile(null);
-        setRawCustomers([]);
-        setRawVendors([]);
-        setRawMaterialPrices([]);
-        setRawBoms([]);
-        setRawWorkCenters([]);
-        setRawShifts([]);
-        setRawInventory([]);
-        setRawFinanceTerms([]);
-        setRawSalesOrders([]);
-        setRawWorkOrders([]);
-        setRawPurchaseOrders([]);
-        setRawShipments([]);
-        setRawInvoices([]);
-        setRawCustomsDeclarations([]);
-        setRawDocumentSequences([]);
-        setCompanies([]);
-        setUsersList([]);
-        setUserInvites([]);
-        setAuditLogs([]);
+        clearWorkspaceData();
+        setSecuritySettings(DEFAULT_SECURITY_SETTINGS);
       }
       setAuthReady(true);
     });
     return unsubscribe;
-  }, [ensureUserProfile, notify]);
+  }, [ensureUserProfile, clearWorkspaceData, notify]);
 
   useEffect(() => {
     if (authReady && user && profile) {
       void refreshAll();
     }
   }, [authReady, user, profile, refreshAll]);
+
+  // Automatic idle session timeout for shared workstations
+  useEffect(() => {
+    const minutes = Number(securitySettings.sessionIdleTimeoutMinutes) || 0;
+    if (!authReady || !user || !profile?.isActive || minutes <= 0) return;
+    let timerId = 0;
+    const timeoutMs = minutes * 60 * 1000;
+    const resetTimer = () => {
+      window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => {
+        notify('info', `Signed out automatically after ${minutes} minutes of inactivity.`);
+        void signOut(auth);
+      }, timeoutMs);
+    };
+    const events: (keyof WindowEventMap)[] = ['mousedown', 'keydown', 'touchstart', 'scroll'];
+    events.forEach((ev) => window.addEventListener(ev, resetTimer, { passive: true }));
+    resetTimer();
+    return () => {
+      window.clearTimeout(timerId);
+      events.forEach((ev) => window.removeEventListener(ev, resetTimer));
+    };
+  }, [authReady, user, profile?.isActive, securitySettings.sessionIdleTimeoutMinutes, notify]);
 
   const signInGoogle = useCallback(async () => {
     try {
@@ -1010,6 +1316,17 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       data: T,
     ) => {
       if (!user) throw new Error('You must be signed in.');
+      if (profile && !profile.isActive && !isRealAdmin) {
+        throw new Error('Your account is not active.');
+      }
+      if (
+        COMPANY_SCOPED_COLLECTIONS.has(collectionName) &&
+        !isRealAdmin &&
+        activeCompanyId &&
+        !canUserAccessCompany(profile, activeCompanyId, false)
+      ) {
+        throw new Error('You do not have access to this company.');
+      }
       const path = `${collectionName}/${id}`;
       try {
         const companyStamp =
@@ -1042,7 +1359,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         handleFirestoreError(error, OperationType.CREATE, path);
       }
     },
-    [user, activeCompanyId, writeAuditLog, refreshAll],
+    [user, profile, isRealAdmin, activeCompanyId, writeAuditLog, refreshAll],
   );
 
   const updateRecord = useCallback(
@@ -1153,6 +1470,51 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     [getLocalRecord, profile, user, writeAuditLog, notify, refreshAll],
   );
 
+  const updateSecuritySettings = useCallback(
+    async (next: Omit<SecuritySettings, 'updatedBy' | 'updatedAt'>) => {
+      if (!user || !isRealAdmin) {
+        throw new Error('Only System Admins can update workspace security settings.');
+      }
+      const normalized = {
+        requirePreApproval: Boolean(next.requirePreApproval),
+        allowLocalLogin: Boolean(next.allowLocalLogin),
+        minPasswordLength: Math.max(6, Math.min(24, Math.round(Number(next.minPasswordLength) || 8))),
+        requireStrongPassword: Boolean(next.requireStrongPassword),
+        sessionIdleTimeoutMinutes: Math.max(
+          0,
+          Math.min(240, Math.round(Number(next.sessionIdleTimeoutMinutes) || 0)),
+        ),
+        allowCsvExport: Boolean(next.allowCsvExport),
+        restrictAuditLogsToAdmins: Boolean(next.restrictAuditLogsToAdmins),
+        poApprovalRequired: Boolean(next.poApprovalRequired),
+        poInternalCcEmail: String(next.poInternalCcEmail || '').trim().slice(0, 180),
+      };
+      const before = { ...securitySettings } as unknown as Record<string, unknown>;
+      try {
+        await setDoc(doc(db, 'securitySettings', 'global'), {
+          ...normalized,
+          updatedBy: user.uid,
+          updatedAt: serverTimestamp(),
+        });
+        setSecuritySettings({ ...normalized, updatedBy: user.uid });
+        await writeAuditLog(
+          'securitySettings',
+          'global',
+          'Workspace Security Settings',
+          'PERMISSION_CHANGE',
+          'Updated workspace security policies',
+          before,
+          normalized,
+        );
+        notify('success', 'Security settings saved and applied.');
+        await refreshAll();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, 'securitySettings/global');
+      }
+    },
+    [user, isRealAdmin, securitySettings, writeAuditLog, notify, refreshAll],
+  );
+
   const updateUserAccess = useCallback(
     async (
       targetUid: string,
@@ -1161,8 +1523,17 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         isDepartmentHead: boolean;
         isActive: boolean;
         masterPermissions?: MasterPermissions;
+        companyAccessMode?: CompanyAccessMode;
+        allowedCompanyIds?: string[];
+        approvalLevel?: string;
+        approvalLimit?: number;
+        unlimitedApproval?: boolean;
       },
     ) => {
+      if (!isRealAdmin) throw new Error('Only System Admins can update user access.');
+      if (user && targetUid === user.uid && (!input.isActive || input.department !== 'Executive')) {
+        throw new Error('You cannot deactivate or demote your own admin account.');
+      }
       const path = `users/${targetUid}`;
       const before = getLocalRecord('users', targetUid);
       const nextIsHead =
@@ -1178,6 +1549,15 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         isDepartmentHead: nextIsHead,
         isActive: Boolean(input.isActive),
       };
+      if (input.approvalLevel !== undefined) {
+        patch.approvalLevel = input.approvalLevel.trim().slice(0, 40);
+      }
+      if (input.approvalLimit !== undefined) {
+        patch.approvalLimit = Math.max(0, Number(input.approvalLimit) || 0);
+      }
+      if (input.unlimitedApproval !== undefined) {
+        patch.unlimitedApproval = Boolean(input.unlimitedApproval);
+      }
       if (input.masterPermissions) {
         patch.masterPermissions =
           nextRole === 'admin'
@@ -1191,6 +1571,13 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
                 inventory: Boolean(input.masterPermissions.inventory),
                 financeTerms: Boolean(input.masterPermissions.financeTerms),
               };
+      }
+      if (input.companyAccessMode) {
+        patch.companyAccessMode = nextRole === 'admin' ? 'all' : input.companyAccessMode;
+        patch.allowedCompanyIds =
+          nextRole === 'admin' || input.companyAccessMode === 'all'
+            ? []
+            : Array.from(new Set((input.allowedCompanyIds || []).filter(Boolean))).slice(0, 50);
       }
       try {
         await updateDoc(doc(db, 'users', targetUid), {
@@ -1214,7 +1601,118 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    [getLocalRecord, writeAuditLog, notify, refreshAll],
+    [user, isRealAdmin, getLocalRecord, writeAuditLog, notify, refreshAll],
+  );
+
+  const updateUserApprovalSettings = useCallback(
+    async (
+      targetUid: string,
+      input: {
+        approvalLevel: string;
+        approvalLimit: number;
+        unlimitedApproval: boolean;
+      },
+    ) => {
+      if (!isRealAdmin) throw new Error('Only System Admins can configure approval limits.');
+      const targetUser = usersList.find((u) => u.uid === targetUid || u.id === targetUid);
+      if (!targetUser) return;
+      const cleanLevel = input.approvalLevel.trim().slice(0, 40);
+      const cleanLimit = Math.max(0, Number(input.approvalLimit) || 0);
+      const cleanUnlimited = Boolean(input.unlimitedApproval);
+      const path = `users/${targetUid}`;
+      const before = {
+        displayName: targetUser.displayName,
+        approvalLevel: targetUser.approvalLevel || '',
+        approvalLimit: targetUser.approvalLimit ?? null,
+        unlimitedApproval: targetUser.unlimitedApproval ?? true,
+      };
+      const after = {
+        displayName: targetUser.displayName,
+        approvalLevel: cleanLevel,
+        approvalLimit: cleanLimit,
+        unlimitedApproval: cleanUnlimited,
+      };
+      try {
+        await updateDoc(doc(db, 'users', targetUid), {
+          approvalLevel: cleanLevel,
+          approvalLimit: cleanLimit,
+          unlimitedApproval: cleanUnlimited,
+          updatedAt: serverTimestamp(),
+        });
+        const label = getRecordLabel('users', targetUser as unknown as Record<string, unknown>, targetUid);
+        await writeAuditLog(
+          'users',
+          targetUid,
+          label,
+          'PERMISSION_CHANGE',
+          `Updated approval authority (${cleanLevel || 'Dept. Head'} · ${cleanUnlimited ? 'Unlimited' : cleanLimit.toLocaleString()}) for ${label}`,
+          before,
+          after,
+        );
+        notify('success', `Saved approval limit for ${targetUser.displayName}.`);
+        await refreshAll();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, path);
+      }
+    },
+    [isRealAdmin, usersList, writeAuditLog, notify, refreshAll],
+  );
+
+  const updateUserCompanyAccess = useCallback(
+    async (
+      targetUid: string,
+      companyAccessMode: CompanyAccessMode,
+      allowedCompanyIds: string[],
+    ) => {
+      if (!isRealAdmin) throw new Error('Only System Admins can change company access.');
+      const targetUser = usersList.find((u) => u.uid === targetUid || u.id === targetUid);
+      if (!targetUser) return;
+      const isTargetAdmin = targetUser.role === 'admin' || targetUser.department === 'Executive';
+      const normalizedMode: CompanyAccessMode = isTargetAdmin ? 'all' : companyAccessMode;
+      const normalizedIds =
+        normalizedMode === 'all'
+          ? []
+          : Array.from(new Set(allowedCompanyIds.filter(Boolean))).slice(0, 50);
+      const path = `users/${targetUid}`;
+      const before = {
+        displayName: targetUser.displayName,
+        email: targetUser.email,
+        companyAccessMode: targetUser.companyAccessMode || 'all',
+        allowedCompanyIds: targetUser.allowedCompanyIds || [],
+      };
+      const after = {
+        displayName: targetUser.displayName,
+        email: targetUser.email,
+        companyAccessMode: normalizedMode,
+        allowedCompanyIds: normalizedIds,
+      };
+      try {
+        await updateDoc(doc(db, 'users', targetUid), {
+          companyAccessMode: normalizedMode,
+          allowedCompanyIds: normalizedIds,
+          updatedAt: serverTimestamp(),
+        });
+        const label = getRecordLabel('users', after, targetUid);
+        const summary =
+          normalizedMode === 'all'
+            ? `Granted all-company access to ${targetUser.displayName}`
+            : `Assigned ${normalizedIds.length} ${normalizedIds.length === 1 ? 'company' : 'companies'} to ${targetUser.displayName}`;
+        await writeAuditLog(
+          'users',
+          targetUid,
+          label,
+          'PERMISSION_CHANGE',
+          summary,
+          before,
+          after,
+        );
+        notify('success', summary);
+        await refreshAll();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, path);
+      }
+    },
+    [isRealAdmin, usersList, writeAuditLog, notify, refreshAll],
   );
 
   const updateUserRole = useCallback(
@@ -1340,8 +1838,13 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       isDepartmentHead: boolean;
       isActive: boolean;
       masterPermissions: MasterPermissions;
+      companyAccessMode: CompanyAccessMode;
+      allowedCompanyIds: string[];
+      approvalLevel?: string;
+      approvalLimit?: number;
+      unlimitedApproval?: boolean;
     }) => {
-      if (!user) throw new Error('You must be signed in.');
+      if (!user || !isRealAdmin) throw new Error('Only System Admins can invite users.');
       const normalizedEmail = input.email.trim().toLowerCase();
       const inviteId = emailToInviteId(normalizedEmail);
       const path = `userInvites/${inviteId}`;
@@ -1364,13 +1867,24 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
               inventory: Boolean(input.masterPermissions.inventory),
               financeTerms: Boolean(input.masterPermissions.financeTerms),
             };
+      const accessMode: CompanyAccessMode =
+        resolvedRole === 'admin' ? 'all' : input.companyAccessMode;
+      const allowedIds =
+        accessMode === 'all'
+          ? []
+          : Array.from(new Set(input.allowedCompanyIds.filter(Boolean))).slice(0, 50);
       const payload = {
         email: normalizedEmail.slice(0, 180),
         displayName: input.displayName.trim().slice(0, 120),
         role: resolvedRole,
         department: input.department,
         isDepartmentHead: isHead,
+        approvalLevel: (input.approvalLevel || '').trim().slice(0, 40),
+        approvalLimit: Math.max(0, Number(input.approvalLimit) || 0),
+        unlimitedApproval: input.unlimitedApproval !== undefined ? Boolean(input.unlimitedApproval) : isHead,
         masterPermissions: perms,
+        companyAccessMode: accessMode,
+        allowedCompanyIds: allowedIds,
         isActive: Boolean(input.isActive),
         status: 'Pending Sign-In' as const,
         invitedBy: (profile?.displayName || user.email || 'Admin').slice(0, 120),
@@ -1397,6 +1911,8 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
             isActive: payload.isActive,
             status: payload.status,
             masterPermissions: perms,
+            companyAccessMode: accessMode,
+            allowedCompanyIds: allowedIds,
           },
         );
         notify('success', `Pre-authorized ${payload.email}. They can now sign in with Google.`);
@@ -1405,7 +1921,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         handleFirestoreError(error, OperationType.CREATE, path);
       }
     },
-    [user, profile, writeAuditLog, notify, refreshAll],
+    [user, isRealAdmin, profile, writeAuditLog, notify, refreshAll],
   );
 
   const updateUserInvite = useCallback(
@@ -1416,10 +1932,16 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         department: Department;
         isDepartmentHead: boolean;
         masterPermissions: MasterPermissions;
+        companyAccessMode: CompanyAccessMode;
+        allowedCompanyIds: string[];
         isActive: boolean;
         status: 'Pending Sign-In' | 'Accepted';
+        approvalLevel?: string;
+        approvalLimit?: number;
+        unlimitedApproval?: boolean;
       },
     ) => {
+      if (!isRealAdmin) throw new Error('Only System Admins can edit invitations.');
       const target = userInvites.find((inv) => inv.id === inviteId);
       if (!target) return;
       const path = `userInvites/${inviteId}`;
@@ -1442,15 +1964,32 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
               inventory: Boolean(patch.masterPermissions.inventory),
               financeTerms: Boolean(patch.masterPermissions.financeTerms),
             };
-      const updates = {
+      const accessMode: CompanyAccessMode =
+        resolvedRole === 'admin' ? 'all' : patch.companyAccessMode;
+      const allowedIds =
+        accessMode === 'all'
+          ? []
+          : Array.from(new Set(patch.allowedCompanyIds.filter(Boolean))).slice(0, 50);
+      const updates: Record<string, unknown> = {
         displayName: patch.displayName.trim().slice(0, 120),
         role: resolvedRole,
         department: patch.department,
         isDepartmentHead: isHead,
         masterPermissions: perms,
+        companyAccessMode: accessMode,
+        allowedCompanyIds: allowedIds,
         isActive: Boolean(patch.isActive),
         status: patch.status,
       };
+      if (patch.approvalLevel !== undefined) {
+        updates.approvalLevel = patch.approvalLevel.trim().slice(0, 40);
+      }
+      if (patch.approvalLimit !== undefined) {
+        updates.approvalLimit = Math.max(0, Number(patch.approvalLimit) || 0);
+      }
+      if (patch.unlimitedApproval !== undefined) {
+        updates.unlimitedApproval = Boolean(patch.unlimitedApproval);
+      }
       try {
         await updateDoc(doc(db, 'userInvites', inviteId), {
           ...updates,
@@ -1471,6 +2010,8 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
             isActive: target.isActive,
             status: target.status,
             masterPermissions: target.masterPermissions,
+            companyAccessMode: target.companyAccessMode || 'all',
+            allowedCompanyIds: target.allowedCompanyIds || [],
           },
           { ...updates },
         );
@@ -1480,7 +2021,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    [userInvites, writeAuditLog, notify, refreshAll],
+    [isRealAdmin, userInvites, writeAuditLog, notify, refreshAll],
   );
 
   const deleteUserInvite = useCallback(
@@ -1525,15 +2066,30 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       isDepartmentHead: boolean;
       isActive: boolean;
       masterPermissions: MasterPermissions;
+      companyAccessMode: CompanyAccessMode;
+      allowedCompanyIds: string[];
+      approvalLevel?: string;
+      approvalLimit?: number;
+      unlimitedApproval?: boolean;
     }) => {
-      if (!user) throw new Error('You must be signed in.');
+      if (!user || !isRealAdmin) throw new Error('Only System Admins can create local accounts.');
+      if (!securitySettings.allowLocalLogin) {
+        throw new Error('Local username/password login is currently disabled in Security Settings.');
+      }
       const normalizedEmail = input.email.trim().toLowerCase();
       if (!normalizedEmail || !normalizedEmail.includes('@')) {
         throw new Error('Please enter a valid email address or username.');
       }
-      if (!input.password || input.password.length < 6) {
-        throw new Error('Password must be at least 6 characters long.');
+      const pwError = validatePasswordPolicy(input.password, securitySettings);
+      if (pwError) {
+        throw new Error(pwError);
       }
+
+      const accessMode: CompanyAccessMode = input.companyAccessMode;
+      const allowedIds =
+        accessMode === 'all'
+          ? []
+          : Array.from(new Set(input.allowedCompanyIds.filter(Boolean))).slice(0, 50);
 
       const isHead =
         input.department === 'General' ? false : Boolean(input.isDepartmentHead);
@@ -1568,9 +2124,14 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
           role: resolvedRole,
           department: input.department,
           isDepartmentHead: isHead,
+          approvalLevel: (input.approvalLevel || '').trim().slice(0, 40),
+          approvalLimit: Math.max(0, Number(input.approvalLimit) || 0),
+          unlimitedApproval: input.unlimitedApproval !== undefined ? Boolean(input.unlimitedApproval) : isHead,
           isActive: Boolean(input.isActive),
           authProvider: 'password',
           masterPermissions: perms,
+          companyAccessMode: accessMode,
+          allowedCompanyIds: allowedIds,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         };
@@ -1599,6 +2160,8 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
             isActive: Boolean(input.isActive),
             authProvider: 'password',
             masterPermissions: perms,
+            companyAccessMode: accessMode,
+            allowedCompanyIds: allowedIds,
           },
         );
         notify('success', `Local user account created for ${cleanName}.`);
@@ -1614,7 +2177,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    [user, writeAuditLog, notify, refreshAll],
+    [user, isRealAdmin, securitySettings, writeAuditLog, notify, refreshAll],
   );
 
   const sendUserPasswordReset = useCallback(
@@ -1752,6 +2315,8 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
           return salesOrders.map((r) => r.orderNumber);
         case 'workOrder':
           return workOrders.map((r) => r.woNumber);
+        case 'purchaseRequisition':
+          return purchaseRequisitions.map((r) => r.prNumber);
         case 'purchaseOrder':
           return purchaseOrders.map((r) => r.poNumber);
         case 'shipment':
@@ -1770,7 +2335,19 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
           return inventory.map((r) => r.sku);
       }
     },
-    [salesOrders, workOrders, purchaseOrders, shipments, invoices, customers, vendors, workCenters, shifts, inventory],
+    [
+      salesOrders,
+      workOrders,
+      purchaseRequisitions,
+      purchaseOrders,
+      shipments,
+      invoices,
+      customers,
+      vendors,
+      workCenters,
+      shifts,
+      inventory,
+    ],
   );
 
   const previewNextDocumentNumber = useCallback(
@@ -1986,16 +2563,24 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     financeTerms,
     salesOrders,
     workOrders,
+    purchaseRequisitions,
     purchaseOrders,
     shipments,
     invoices,
     customsDeclarations,
     companies,
+    accessibleCompanies,
     activeCompany,
     activeCompanyId,
+    activeDivisions,
+    isCompanyRestrictedUser,
+    hasNoAssignedCompanies,
     setActiveCompanyId,
     companyRecordCounts,
     documentSequences,
+    securitySettings,
+    canExportCsv,
+    updateSecuritySettings,
     isModuleEnabled,
     usersList,
     userInvites,
@@ -2009,6 +2594,8 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     refreshAll,
     runSampleSeed,
     canManage,
+    canApproveDept,
+    canApprovePoAmount,
     canManageMaster,
     hasAnyMasterAccess,
     createRecord,
@@ -2017,6 +2604,8 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     approvePartyRecord,
     updateUserRole,
     updateUserAccess,
+    updateUserApprovalSettings,
+    updateUserCompanyAccess,
     updateUserMasterPermission,
     updateUserMasterPermissionsBatch,
     createUserInvite,

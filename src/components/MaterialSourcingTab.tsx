@@ -71,6 +71,7 @@ export function MaterialSourcingTab({
     createRecord,
     updateRecord,
     deleteRecord,
+    canExportCsv,
     notify,
   } = useErp();
 
@@ -623,7 +624,7 @@ export function MaterialSourcingTab({
         </div>
 
         <div className="flex items-center gap-2.5">
-          {filteredQuotes.length > 0 && (
+          {canExportCsv && filteredQuotes.length > 0 && (
             <button
               type="button"
               onClick={() =>

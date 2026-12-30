@@ -1,8 +1,7 @@
-import React, { useMemo, useState } from 'react';
-import { Plus, Pencil, Trash2, Play, CheckCircle2, History, GitBranch } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Plus, Pencil, Trash2, Play, CheckCircle2, History, GitBranch, AlertTriangle } from 'lucide-react';
 import { generateDocId, useErp } from '../context/ErpContext';
 import {
-  DIVISIONS,
   type Division,
   type Shift,
   type WorkOrder,
@@ -26,12 +25,14 @@ import {
 export function ProductionModule() {
   const {
     workOrders,
+    salesOrders,
     shifts,
     boms,
     workCenters,
     inventory,
     materialPrices,
     auditLogs,
+    activeDivisions,
     canManage,
     canManageMaster,
     createRecord,
@@ -66,7 +67,7 @@ export function ProductionModule() {
   const [shiftForm, setShiftForm] = useState({
     code: '',
     name: '',
-    division: 'CNC Machining' as Division,
+    division: activeDivisions[0] as Division,
     supervisor: '',
     startTime: '07:00',
     endTime: '15:30',
@@ -81,6 +82,12 @@ export function ProductionModule() {
       return w.status !== 'Draft';
     });
   }, [workOrders, divisionFilter]);
+
+  useEffect(() => {
+    if (divisionFilter !== 'All' && !activeDivisions.includes(divisionFilter)) {
+      setDivisionFilter('All');
+    }
+  }, [activeDivisions, divisionFilter]);
 
   const openLog = (w: WorkOrder) => {
     setLogWo(w);
@@ -158,7 +165,7 @@ export function ProductionModule() {
     setShiftForm({
       code: previewNextDocumentNumber('shift').number,
       name: '',
-      division: 'CNC Machining',
+      division: activeDivisions[0],
       supervisor: '',
       startTime: '07:00',
       endTime: '15:30',
@@ -259,7 +266,7 @@ export function ProductionModule() {
             className="px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
           >
             <option value="All">All Divisions</option>
-            {DIVISIONS.map((d) => (
+            {activeDivisions.map((d) => (
               <option key={d} value={d}>{d}</option>
             ))}
           </select>
@@ -316,6 +323,24 @@ export function ProductionModule() {
                         </div>
                       )}
                     </div>
+                    {(() => {
+                      const linkedSo = salesOrders.find((s) => s.id === w.salesOrderId);
+                      const remark = w.remarks || linkedSo?.leadTimeAlertRemark || '';
+                      const isAlert = Boolean(w.leadTimeAlert || linkedSo?.leadTimeAlert);
+                      if (!remark) return null;
+                      return (
+                        <div
+                          className={`mt-3 rounded-lg border px-3 py-2 text-[11px] flex items-start gap-2 ${
+                            isAlert
+                              ? 'bg-amber-50 border-amber-200 text-amber-900'
+                              : 'bg-slate-50 border-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {isAlert && <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />}
+                          <span>{remark}</span>
+                        </div>
+                      );
+                    })()}
                     <div className="mt-4">
                       <div className="flex items-center justify-between text-xs mb-1.5">
                         <span className="text-slate-500">Output Progress</span>
@@ -475,6 +500,24 @@ export function ProductionModule() {
         maxWidth="max-w-lg"
       >
         <form onSubmit={(e) => void saveProgress(e)} className="space-y-4">
+          {logWo && (() => {
+            const linkedSo = salesOrders.find((s) => s.id === logWo.salesOrderId);
+            const remark = logWo.remarks || linkedSo?.leadTimeAlertRemark || '';
+            const isAlert = Boolean(logWo.leadTimeAlert || linkedSo?.leadTimeAlert);
+            if (!remark) return null;
+            return (
+              <div
+                className={`rounded-lg border px-3 py-2 text-xs flex items-start gap-2 ${
+                  isAlert
+                    ? 'bg-amber-50 border-amber-200 text-amber-900'
+                    : 'bg-slate-50 border-slate-200 text-slate-700'
+                }`}
+              >
+                {isAlert && <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />}
+                <span>{remark}</span>
+              </div>
+            );
+          })()}
           <div className="grid grid-cols-2 gap-4">
             <Field label="Completed Qty" required>
               <input
@@ -564,7 +607,10 @@ export function ProductionModule() {
                 onChange={(e) => setShiftForm({ ...shiftForm, division: e.target.value as Division })}
                 className={inputCls}
               >
-                {DIVISIONS.map((d) => (
+                {editingShift && !activeDivisions.includes(shiftForm.division) && (
+                  <option value={shiftForm.division}>{shiftForm.division} (Inactive)</option>
+                )}
+                {activeDivisions.map((d) => (
                   <option key={d} value={d}>{d}</option>
                 ))}
               </select>

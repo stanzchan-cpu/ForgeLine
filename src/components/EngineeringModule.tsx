@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Plus,
   Pencil,
@@ -13,7 +13,6 @@ import {
 import { generateDocId, useErp } from '../context/ErpContext';
 import {
   BOM_ITEM_TYPES,
-  DIVISIONS,
   type BOMComponent,
   type BOMItem,
   type BOMItemType,
@@ -51,6 +50,7 @@ export function EngineeringModule() {
     inventory,
     materialPrices,
     auditLogs,
+    activeDivisions,
     canManageMaster,
     createRecord,
     updateRecord,
@@ -77,7 +77,7 @@ export function EngineeringModule() {
     itemCode: '',
     partName: '',
     itemType: 'Finished Machine' as BOMItemType,
-    division: 'Automation' as Division,
+    division: activeDivisions[0] as Division,
     material: '',
     revision: 'Rev A',
     drawingRef: '',
@@ -113,6 +113,12 @@ export function EngineeringModule() {
       ),
     [boms],
   );
+
+  useEffect(() => {
+    if (divisionFilter !== 'All' && !activeDivisions.includes(divisionFilter)) {
+      setDivisionFilter('All');
+    }
+  }, [activeDivisions, divisionFilter]);
 
   const sortedForExplorer = useMemo(() => {
     const rank = (t: BOMItemType) => {
@@ -178,6 +184,8 @@ export function EngineeringModule() {
   };
 
   const openNew = () => {
+    const defaultDiv = activeDivisions[0];
+    const defaultWc = workCenters.find((w) => w.division === defaultDiv) || workCenters[0];
     setEditing(null);
     setModalTab('details');
     setCompPickId('');
@@ -185,7 +193,7 @@ export function EngineeringModule() {
       itemCode: `SA-ASM-${100 + boms.length}`,
       partName: '',
       itemType: 'Sub-Assembly',
-      division: 'Automation',
+      division: defaultDiv,
       material: 'Multi-Component Assembly',
       revision: 'Rev A',
       drawingRef: '',
@@ -201,8 +209,8 @@ export function EngineeringModule() {
           id: generateDocId('op'),
           seq: 10,
           operation: 'Sub-Assembly Build',
-          workCenter: workCenters[0]?.name || 'Automation Integration Bay 2',
-          division: 'Automation',
+          workCenter: defaultWc?.name || 'Primary Cell',
+          division: defaultDiv,
           setupHrs: 1,
           runHrsPerUnit: 2,
           qcRequired: true,
@@ -541,7 +549,7 @@ export function EngineeringModule() {
               className="px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
             >
               <option value="All">All Divisions</option>
-              {DIVISIONS.map((d) => (
+              {activeDivisions.map((d) => (
                 <option key={d} value={d}>{d}</option>
               ))}
             </select>
@@ -825,7 +833,10 @@ export function EngineeringModule() {
                     onChange={(e) => setForm({ ...form, division: e.target.value as Division })}
                     className={inputCls}
                   >
-                    {DIVISIONS.map((d) => (
+                    {editing && !activeDivisions.includes(form.division) && (
+                      <option value={form.division}>{form.division} (Inactive)</option>
+                    )}
+                    {activeDivisions.map((d) => (
                       <option key={d} value={d}>{d}</option>
                     ))}
                   </select>

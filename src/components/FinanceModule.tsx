@@ -34,6 +34,7 @@ export function FinanceModule() {
     deleteRecord,
     previewNextDocumentNumber,
     consumeDocumentNumber,
+    canExportCsv,
     notify,
   } = useErp();
 
@@ -236,8 +237,9 @@ export function FinanceModule() {
           </p>
         </div>
         <div className="flex items-center gap-2.5">
-          {((tab === 'invoices' && invoices.length > 0) ||
-            (tab === 'terms' && financeTerms.length > 0)) && (
+          {canExportCsv &&
+            ((tab === 'invoices' && invoices.length > 0) ||
+              (tab === 'terms' && financeTerms.length > 0)) && (
             <button
               type="button"
               onClick={() => {

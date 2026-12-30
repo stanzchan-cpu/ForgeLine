@@ -1,9 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Pencil, Trash2, Truck, PackageCheck, History, Download } from 'lucide-react';
+import { Plus, Pencil, Trash2, Truck, PackageCheck, History, Download, AlertTriangle } from 'lucide-react';
 import { generateDocId, useErp } from '../context/ErpContext';
 import { downloadCsv } from '../utils/exportCsv';
 import {
-  DIVISIONS,
   type Division,
   type InventoryItem,
   type PurchaseOrder,
@@ -33,6 +32,7 @@ export function LogisticsModule() {
     salesOrders,
     purchaseOrders,
     auditLogs,
+    activeDivisions,
     canManage,
     canManageMaster,
     createRecord,
@@ -40,6 +40,7 @@ export function LogisticsModule() {
     deleteRecord,
     previewNextDocumentNumber,
     consumeDocumentNumber,
+    canExportCsv,
     notify,
   } = useErp();
 
@@ -69,7 +70,7 @@ export function LogisticsModule() {
     itemName: '',
     category: 'Raw Material' as InventoryItem['category'],
     warehouseBin: 'A-01-01',
-    division: 'CNC Machining' as Division,
+    division: activeDivisions[0] as Division,
     onHandQty: 0,
     reservedQty: 0,
     reorderPoint: 10,
@@ -185,7 +186,7 @@ export function LogisticsModule() {
       itemName: '',
       category: 'Raw Material',
       warehouseBin: 'A-01-01',
-      division: 'CNC Machining',
+      division: activeDivisions[0],
       onHandQty: 0,
       reservedQty: 0,
       reorderPoint: 10,
@@ -262,9 +263,10 @@ export function LogisticsModule() {
           </p>
         </div>
         <div className="flex items-center gap-2.5">
-          {((tab === 'shipments' && shipments.length > 0) ||
-            (tab === 'receiving' && openPOsForGrn.length > 0) ||
-            (tab === 'inventory' && inventory.length > 0)) && (
+          {canExportCsv &&
+            ((tab === 'shipments' && shipments.length > 0) ||
+              (tab === 'receiving' && openPOsForGrn.length > 0) ||
+              (tab === 'inventory' && inventory.length > 0)) && (
             <button
               type="button"
               onClick={() => {
@@ -354,22 +356,34 @@ export function LogisticsModule() {
             {readyToShipSOs.map((so) => (
               <div
                 key={so.id}
-                className="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-lg"
+                className={`flex flex-col gap-2 px-3.5 py-2.5 border rounded-lg ${
+                  so.leadTimeAlert
+                    ? 'bg-amber-50 border-amber-200'
+                    : 'bg-slate-50 border-slate-200'
+                }`}
               >
-                <div className="min-w-0">
-                  <p className="text-xs font-mono font-medium text-slate-900">
-                    {so.orderNumber} · {so.quantity} pcs
-                  </p>
-                  <p className="text-xs text-slate-600 truncate">{so.customerName}</p>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-mono font-medium text-slate-900">
+                      {so.orderNumber} · {so.quantity} pcs
+                    </p>
+                    <p className="text-xs text-slate-600 truncate">{so.customerName}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openNewShip(so)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#1D4ED8] bg-white border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Truck className="w-3.5 h-3.5" />
+                    Ship
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => openNewShip(so)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#1D4ED8] bg-white border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Truck className="w-3.5 h-3.5" />
-                  Ship
-                </button>
+                {so.leadTimeAlert && so.leadTimeAlertRemark && (
+                  <p className="flex items-start gap-1.5 text-[11px] text-amber-900 leading-snug">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                    <span>{so.leadTimeAlertRemark}</span>
+                  </p>
+                )}
               </div>
             ))}
           </div>
@@ -418,6 +432,19 @@ export function LogisticsModule() {
                       <td className="py-3 px-4">
                         <div className="font-medium text-slate-900">{s.customerName}</div>
                         <div className="text-slate-500">{s.partName}</div>
+                        {(() => {
+                          const linkedSo = salesOrders.find((so) => so.id === s.salesOrderId);
+                          if (!linkedSo?.leadTimeAlert || !linkedSo.leadTimeAlertRemark) return null;
+                          return (
+                            <div
+                              className="mt-0.5 flex items-start gap-1 text-[10px] text-amber-800 font-medium leading-snug max-w-[260px]"
+                              title={linkedSo.leadTimeAlertRemark}
+                            >
+                              <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0 mt-0.5" />
+                              <span className="line-clamp-1">{linkedSo.leadTimeAlertRemark}</span>
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="py-3 px-4 font-mono tabular-nums text-right text-slate-900">{s.quantity}</td>
                       <td className="py-3 px-4">
@@ -750,7 +777,10 @@ export function LogisticsModule() {
                 onChange={(e) => setInvForm({ ...invForm, division: e.target.value as Division })}
                 className={inputCls}
               >
-                {DIVISIONS.map((d) => (
+                {editingInv && !activeDivisions.includes(invForm.division) && (
+                  <option value={invForm.division}>{invForm.division} (Inactive)</option>
+                )}
+                {activeDivisions.map((d) => (
                   <option key={d} value={d}>{d}</option>
                 ))}
               </select>

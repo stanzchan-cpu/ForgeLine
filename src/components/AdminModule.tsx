@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ShieldCheck,
   Search,
@@ -13,6 +13,11 @@ import {
   Mail,
   KeyRound,
   RefreshCw,
+  ExternalLink,
+  Building2,
+  Lock,
+  ShieldAlert,
+  Clock,
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import {
@@ -28,19 +33,25 @@ import {
   ROLE_LABELS,
   USER_ASSIGNABLE_DEPARTMENTS,
   type AuditLogEntry,
+  type CompanyAccessMode,
   type Department,
   type MasterPermissionKey,
   type MasterPermissions,
+  type SecuritySettings,
   type UserInvite,
+  type UserProfile,
   type UserRole,
   deriveIsDepartmentHead,
   emailToInviteId,
+  formatApprovalLimitSummary,
+  formatCompanyAccessSummary,
   formatUserRoleSummary,
   hasAnyMasterPermissionFlag,
   isLocalUsernameEmail,
   resolveLoginEmail,
-  resolveRoleFromDepartment,
+  validatePasswordPolicy,
 } from '../types/erp';
+import { FIREBASE_PROJECT_ID } from '../firebase/config';
 import { formatUserFriendlyError } from '../firebase/errors';
 import { DocumentNumberingTab } from './DocumentNumberingTab';
 import {
@@ -60,8 +71,13 @@ interface InviteFormState {
   email: string;
   department: Department;
   isDepartmentHead: boolean;
+  approvalLevel: string;
+  approvalLimit: string;
+  unlimitedApproval: boolean;
   isActive: boolean;
   masterPermissions: MasterPermissions;
+  companyAccessMode: CompanyAccessMode;
+  allowedCompanyIds: string[];
   status: 'Pending Sign-In' | 'Accepted';
 }
 
@@ -70,8 +86,13 @@ const DEFAULT_INVITE_FORM: InviteFormState = {
   email: '',
   department: 'Sales',
   isDepartmentHead: false,
+  approvalLevel: '',
+  approvalLimit: '',
+  unlimitedApproval: true,
   isActive: true,
   masterPermissions: { ...EMPTY_MASTER_PERMISSIONS },
+  companyAccessMode: 'restricted',
+  allowedCompanyIds: [],
   status: 'Pending Sign-In',
 };
 
@@ -84,8 +105,13 @@ interface LocalUserFormState {
   password: string;
   department: AssignableDepartment;
   isDepartmentHead: boolean;
+  approvalLevel: string;
+  approvalLimit: string;
+  unlimitedApproval: boolean;
   isActive: boolean;
   masterPermissions: MasterPermissions;
+  companyAccessMode: CompanyAccessMode;
+  allowedCompanyIds: string[];
 }
 
 const DEFAULT_LOCAL_USER_FORM: LocalUserFormState = {
@@ -95,8 +121,13 @@ const DEFAULT_LOCAL_USER_FORM: LocalUserFormState = {
   password: '',
   department: 'Production',
   isDepartmentHead: false,
+  approvalLevel: '',
+  approvalLimit: '',
+  unlimitedApproval: true,
   isActive: true,
   masterPermissions: { ...EMPTY_MASTER_PERMISSIONS },
+  companyAccessMode: 'restricted',
+  allowedCompanyIds: [],
 };
 
 function defaultMasterPermsForDept(dept: Department, enabled: boolean): MasterPermissions {
@@ -110,10 +141,17 @@ function defaultMasterPermsForDept(dept: Department, enabled: boolean): MasterPe
 }
 
 function generateTempPassword(length = 12): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%';
-  const array = new Uint32Array(length);
+  const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz';
+  const digits = '23456789';
+  const symbols = '!@#$%';
+  const all = letters + digits + symbols;
+  const targetLen = Math.max(8, length);
+  const array = new Uint32Array(targetLen);
   window.crypto.getRandomValues(array);
-  return Array.from(array, (n) => chars[n % chars.length]).join('');
+  const chars = Array.from(array, (n) => all[n % all.length]);
+  chars[0] = letters[array[0] % letters.length];
+  chars[1] = digits[array[1] % digits.length];
+  return chars.join('');
 }
 
 export function AdminModule() {
@@ -121,6 +159,10 @@ export function AdminModule() {
     usersList,
     userInvites,
     auditLogs,
+    companies,
+    activeCompany,
+    activeCompanyId,
+    securitySettings,
     isRealAdmin,
     profile,
     effectiveRole,
@@ -129,8 +171,11 @@ export function AdminModule() {
     hasAnyMasterAccess,
     canManageMaster,
     updateUserAccess,
+    updateUserApprovalSettings,
+    updateUserCompanyAccess,
     updateUserMasterPermission,
     updateUserMasterPermissionsBatch,
+    updateSecuritySettings,
     createUserInvite,
     updateUserInvite,
     deleteUserInvite,
@@ -139,7 +184,9 @@ export function AdminModule() {
     notify,
   } = useErp();
 
-  const [tab, setTab] = useState<'permissions' | 'numbering' | 'audit' | 'matrix'>(
+  const currencyLabel = activeCompany?.currency || 'USD';
+
+  const [tab, setTab] = useState<'permissions' | 'security' | 'numbering' | 'audit' | 'matrix'>(
     isRealAdmin ? 'permissions' : 'audit',
   );
   const [auditSearch, setAuditSearch] = useState('');
@@ -166,19 +213,125 @@ export function AdminModule() {
     canEditMaster: boolean;
   } | null>(null);
 
+  const [companyAccessTarget, setCompanyAccessTarget] = useState<UserProfile | null>(null);
+  const [editCompanyMode, setEditCompanyMode] = useState<CompanyAccessMode>('all');
+  const [editAllowedCompanyIds, setEditAllowedCompanyIds] = useState<string[]>([]);
+  const [savingCompanyAccess, setSavingCompanyAccess] = useState(false);
+
+  const [approvalTarget, setApprovalTarget] = useState<UserProfile | null>(null);
+  const [editApprovalLevel, setEditApprovalLevel] = useState('');
+  const [editApprovalLimit, setEditApprovalLimit] = useState('');
+  const [editUnlimitedApproval, setEditUnlimitedApproval] = useState(true);
+  const [savingApproval, setSavingApproval] = useState(false);
+
+  const [securityDraft, setSecurityDraft] = useState<SecuritySettings>(securitySettings);
+  const [savingSecurity, setSavingSecurity] = useState(false);
+
+  useEffect(() => {
+    setSecurityDraft(securitySettings);
+  }, [securitySettings]);
+
+  const defaultNewCompanyAccess = (): { mode: CompanyAccessMode; ids: string[] } => {
+    if (companies.length === 0) {
+      return { mode: 'all', ids: [] };
+    }
+    const defaultId = activeCompanyId || companies[0]?.id;
+    return { mode: 'restricted', ids: defaultId ? [defaultId] : [] };
+  };
+
+  const openEditCompanyAccess = (u: UserProfile) => {
+    setCompanyAccessTarget(u);
+    setEditCompanyMode(u.companyAccessMode || 'all');
+    setEditAllowedCompanyIds([...(u.allowedCompanyIds || [])]);
+  };
+
+  const handleSaveCompanyAccess = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!companyAccessTarget) return;
+    if (editCompanyMode === 'restricted' && editAllowedCompanyIds.length === 0) {
+      notify('error', 'Select at least one company or switch to All Companies.');
+      return;
+    }
+    setSavingCompanyAccess(true);
+    try {
+      await updateUserCompanyAccess(
+        companyAccessTarget.uid,
+        editCompanyMode,
+        editCompanyMode === 'all' ? [] : editAllowedCompanyIds,
+      );
+      setCompanyAccessTarget(null);
+    } catch (err) {
+      notify('error', formatUserFriendlyError(err));
+    } finally {
+      setSavingCompanyAccess(false);
+    }
+  };
+
+  const openEditApproval = (u: UserProfile) => {
+    setApprovalTarget(u);
+    setEditApprovalLevel(u.approvalLevel || '');
+    setEditApprovalLimit(
+      typeof u.approvalLimit === 'number' && u.approvalLimit > 0 ? String(u.approvalLimit) : '',
+    );
+    setEditUnlimitedApproval(
+      u.unlimitedApproval !== undefined ? Boolean(u.unlimitedApproval) : typeof u.approvalLimit !== 'number',
+    );
+  };
+
+  const handleSaveApprovalSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!approvalTarget) return;
+    const numericLimit = Math.max(0, Number(editApprovalLimit) || 0);
+    if (!editUnlimitedApproval && numericLimit <= 0) {
+      notify('error', 'Enter a positive maximum approval value or check Unlimited.');
+      return;
+    }
+    setSavingApproval(true);
+    try {
+      await updateUserApprovalSettings(approvalTarget.uid, {
+        approvalLevel: editApprovalLevel.trim(),
+        approvalLimit: editUnlimitedApproval ? 0 : numericLimit,
+        unlimitedApproval: editUnlimitedApproval,
+      });
+      setApprovalTarget(null);
+    } catch (err) {
+      notify('error', formatUserFriendlyError(err));
+    } finally {
+      setSavingApproval(false);
+    }
+  };
+
+  const handleSaveSecuritySettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingSecurity(true);
+    try {
+      await updateSecuritySettings(securityDraft);
+    } catch (err) {
+      notify('error', formatUserFriendlyError(err));
+    } finally {
+      setSavingSecurity(false);
+    }
+  };
+
   const openCreateLocalUser = () => {
     setLocalError(null);
     setCreatedCreds(null);
     setShowLocalPw(true);
+    const defaults = defaultNewCompanyAccess();
     setLocalForm({
       idMode: 'username',
       displayName: '',
       identifier: '',
-      password: generateTempPassword(12),
+      password: generateTempPassword(Math.max(12, securitySettings.minPasswordLength)),
       department: 'Production',
       isDepartmentHead: false,
+      approvalLevel: '',
+      approvalLimit: '',
+      unlimitedApproval: true,
       isActive: true,
       masterPermissions: { ...EMPTY_MASTER_PERMISSIONS },
+      companyAccessMode: defaults.mode,
+      allowedCompanyIds: defaults.ids,
     });
     setLocalModalOpen(true);
   };
@@ -200,8 +353,16 @@ export function AdminModule() {
       setLocalError('Username must be 3–32 characters using letters, numbers, dot, dash, or underscore.');
       return;
     }
-    if (localForm.password.length < 6) {
-      setLocalError('Password must be at least 6 characters.');
+    const pwError = validatePasswordPolicy(localForm.password, securitySettings);
+    if (pwError) {
+      setLocalError(pwError);
+      return;
+    }
+    if (
+      localForm.companyAccessMode === 'restricted' &&
+      localForm.allowedCompanyIds.length === 0
+    ) {
+      setLocalError('Select at least one company or switch Company Access to All Companies.');
       return;
     }
 
@@ -223,8 +384,17 @@ export function AdminModule() {
         password: localForm.password,
         department: localForm.department,
         isDepartmentHead: isHead,
+        approvalLevel: isHead ? localForm.approvalLevel.trim() : '',
+        approvalLimit:
+          isHead && !localForm.unlimitedApproval
+            ? Math.max(0, Number(localForm.approvalLimit) || 0)
+            : 0,
+        unlimitedApproval: isHead ? localForm.unlimitedApproval : false,
         isActive: localForm.isActive,
         masterPermissions: localForm.masterPermissions,
+        companyAccessMode: localForm.companyAccessMode,
+        allowedCompanyIds:
+          localForm.companyAccessMode === 'all' ? [] : localForm.allowedCompanyIds,
       });
       setCreatedCreds({
         displayName: cleanName,
@@ -269,15 +439,29 @@ export function AdminModule() {
     return userInvites.find((inv) => inv.id === id) || null;
   }, [editingInvite, normalizedFormEmail, userInvites]);
 
+  const pendingApprovalUsers = useMemo(
+    () =>
+      usersList.filter(
+        (u) => !u.isActive && u.department === 'General' && u.role === 'viewer',
+      ),
+    [usersList],
+  );
+
   const openCreateInvite = () => {
     setEditingInvite(null);
+    const defaults = defaultNewCompanyAccess();
     setInviteForm({
       displayName: '',
       email: '',
       department: 'Sales',
       isDepartmentHead: false,
+      approvalLevel: '',
+      approvalLimit: '',
+      unlimitedApproval: true,
       isActive: true,
       masterPermissions: { ...EMPTY_MASTER_PERMISSIONS },
+      companyAccessMode: defaults.mode,
+      allowedCompanyIds: defaults.ids,
       status: 'Pending Sign-In',
     });
     setInviteModalOpen(true);
@@ -290,8 +474,19 @@ export function AdminModule() {
       email: inv.email,
       department: inv.department,
       isDepartmentHead: deriveIsDepartmentHead(inv.role, inv.isDepartmentHead),
+      approvalLevel: inv.approvalLevel || '',
+      approvalLimit:
+        typeof inv.approvalLimit === 'number' && inv.approvalLimit > 0
+          ? String(inv.approvalLimit)
+          : '',
+      unlimitedApproval:
+        inv.unlimitedApproval !== undefined
+          ? Boolean(inv.unlimitedApproval)
+          : typeof inv.approvalLimit !== 'number',
       isActive: inv.isActive,
       masterPermissions: { ...inv.masterPermissions },
+      companyAccessMode: inv.companyAccessMode || 'all',
+      allowedCompanyIds: [...(inv.allowedCompanyIds || [])],
       status: inv.status,
     });
     setInviteModalOpen(true);
@@ -314,16 +509,27 @@ export function AdminModule() {
       return;
     }
 
+    const isAdminInvite = inviteForm.department === 'Executive';
+    const nextCompanyMode: CompanyAccessMode = isAdminInvite
+      ? 'all'
+      : inviteForm.companyAccessMode;
+    const nextAllowedCompanyIds =
+      nextCompanyMode === 'all' ? [] : inviteForm.allowedCompanyIds;
+
+    if (nextCompanyMode === 'restricted' && nextAllowedCompanyIds.length === 0) {
+      notify('error', 'Select at least one company or choose All Companies.');
+      return;
+    }
+
     const isHead =
-      inviteForm.department === 'Executive'
+      isAdminInvite
         ? true
         : inviteForm.department === 'General'
           ? false
           : inviteForm.isDepartmentHead;
-    const perms =
-      inviteForm.department === 'Executive'
-        ? { ...ALL_MASTER_PERMISSIONS }
-        : inviteForm.masterPermissions;
+    const perms = isAdminInvite
+      ? { ...ALL_MASTER_PERMISSIONS }
+      : inviteForm.masterPermissions;
 
     setSavingInvite(true);
     try {
@@ -332,7 +538,15 @@ export function AdminModule() {
           displayName: cleanName,
           department: inviteForm.department,
           isDepartmentHead: isHead,
+          approvalLevel: isHead ? inviteForm.approvalLevel.trim() : '',
+          approvalLimit:
+            isHead && !inviteForm.unlimitedApproval
+              ? Math.max(0, Number(inviteForm.approvalLimit) || 0)
+              : 0,
+          unlimitedApproval: isHead ? inviteForm.unlimitedApproval : false,
           masterPermissions: perms,
+          companyAccessMode: nextCompanyMode,
+          allowedCompanyIds: nextAllowedCompanyIds,
           isActive: inviteForm.isActive,
           status: inviteForm.status,
         });
@@ -342,8 +556,16 @@ export function AdminModule() {
           email: cleanEmail,
           department: inviteForm.department,
           isDepartmentHead: isHead,
+          approvalLevel: isHead ? inviteForm.approvalLevel.trim() : '',
+          approvalLimit:
+            isHead && !inviteForm.unlimitedApproval
+              ? Math.max(0, Number(inviteForm.approvalLimit) || 0)
+              : 0,
+          unlimitedApproval: isHead ? inviteForm.unlimitedApproval : false,
           isActive: inviteForm.isActive,
           masterPermissions: perms,
+          companyAccessMode: nextCompanyMode,
+          allowedCompanyIds: nextAllowedCompanyIds,
         });
       }
       setInviteModalOpen(false);
@@ -482,6 +704,10 @@ export function AdminModule() {
                   count: usersList.length + pendingInvitesCount,
                 },
                 {
+                  key: 'security',
+                  label: 'Security Settings',
+                },
+                {
                   key: 'numbering',
                   label: 'Document Numbering',
                 },
@@ -491,24 +717,39 @@ export function AdminModule() {
           { key: 'matrix', label: 'Ownership Matrix' },
         ]}
         active={tab}
-        onChange={(k) => setTab(k as 'permissions' | 'numbering' | 'audit' | 'matrix')}
+        onChange={(k) =>
+          setTab(k as 'permissions' | 'security' | 'numbering' | 'audit' | 'matrix')
+        }
       />
 
       {/* Per-User Static Data Permission Toggles + Pre-Authorized Invitations */}
       {tab === 'permissions' && isRealAdmin && (
         <div className="space-y-6">
+          {pendingApprovalUsers.length > 0 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl px-5 py-3.5 flex items-start gap-3">
+              <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <div className="text-xs text-amber-900 leading-relaxed">
+                <strong className="font-semibold">
+                  {pendingApprovalUsers.length}{' '}
+                  {pendingApprovalUsers.length === 1 ? 'account is' : 'accounts are'} waiting for approval.
+                </strong>{' '}
+                Assign a department, click their <strong className="font-medium">Company Access</strong> button to pick which companies they can open, then click <strong className="font-medium">Inactive</strong> to activate them.
+              </div>
+            </div>
+          )}
+
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h2 className="text-sm font-semibold text-slate-900">
-                  Authorized Static Data Editors
+                  Authorized Users &amp; Company Access
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Toggle exact create/edit/delete permissions per person for each static master registry. All changes are logged automatically.
+                  Restrict which companies each user can access, assign departments, and toggle per-registry master data editing.
                 </p>
               </div>
               <span className="text-xs font-mono tabular-nums text-slate-500 whitespace-nowrap">
-                {usersList.length} active {usersList.length === 1 ? 'account' : 'accounts'}
+                {usersList.length} {usersList.length === 1 ? 'account' : 'accounts'}
               </span>
             </div>
             <div className="overflow-x-auto">
@@ -517,7 +758,9 @@ export function AdminModule() {
                   <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
                     <th className="py-2.5 px-4">User</th>
                     <th className="py-2.5 px-3">Department</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">Company Access</th>
                     <th className="py-2.5 px-2.5 text-center whitespace-nowrap">Dept. Head</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">Approval Limit</th>
                     <th className="py-2.5 px-2.5 text-center whitespace-nowrap">Edit Master Data</th>
                     {MASTER_PERMISSION_KEYS.map((key) => (
                       <th key={key} className="py-2.5 px-2 text-center whitespace-nowrap">
@@ -537,6 +780,16 @@ export function AdminModule() {
                     const canEditAnyMaster = isTargetAdmin || hasAnyMasterPermissionFlag(perms);
                     const deptOptions = isLocal ? USER_ASSIGNABLE_DEPARTMENTS : ALL_DEPARTMENTS;
                     const canBeHead = !isTargetAdmin && u.department !== 'General';
+                    const accessSummary = formatCompanyAccessSummary(
+                      u.companyAccessMode,
+                      u.allowedCompanyIds,
+                      companies,
+                      isTargetAdmin,
+                    );
+                    const isUnassigned =
+                      !isTargetAdmin &&
+                      u.companyAccessMode === 'restricted' &&
+                      (!u.allowedCompanyIds || u.allowedCompanyIds.length === 0);
                     return (
                       <tr key={u.id} className="hover:bg-slate-50 transition-colors">
                         <td className="py-3 px-4 whitespace-nowrap">
@@ -583,6 +836,30 @@ export function AdminModule() {
                             ))}
                           </select>
                         </td>
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <button
+                            type="button"
+                            disabled={isTargetAdmin}
+                            onClick={() => openEditCompanyAccess(u)}
+                            title={
+                              isTargetAdmin
+                                ? 'System Admins always have access to all companies'
+                                : 'Click to restrict or change allowed companies'
+                            }
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-md border transition-colors ${
+                              isTargetAdmin
+                                ? 'bg-slate-50 border-slate-200 text-slate-500 cursor-not-allowed'
+                                : isUnassigned
+                                  ? 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100 cursor-pointer'
+                                  : u.companyAccessMode === 'restricted'
+                                    ? 'bg-blue-50 border-blue-200 text-[#1D4ED8] hover:bg-blue-100 cursor-pointer'
+                                    : 'bg-white border-slate-300 text-slate-700 hover:border-slate-400 hover:bg-slate-50 cursor-pointer'
+                            }`}
+                          >
+                            <Building2 className="w-3 h-3 shrink-0" />
+                            <span className="max-w-[140px] truncate">{accessSummary}</span>
+                          </button>
+                        </td>
                         <td className="py-3 px-2.5 text-center">
                           <input
                             type="checkbox"
@@ -606,6 +883,34 @@ export function AdminModule() {
                             className="w-4 h-4 rounded border-slate-300 text-[#1D4ED8] focus:ring-[#1D4ED8] disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
                             aria-label={`${u.displayName} Department Head`}
                           />
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          {isTargetAdmin ? (
+                            <span className="text-[11px] font-medium text-emerald-700">
+                              Unlimited (Admin)
+                            </span>
+                          ) : isHead ? (
+                            <button
+                              type="button"
+                              onClick={() => openEditApproval(u)}
+                              title="Click to configure approval level and value limit"
+                              className="inline-flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium bg-blue-50 border border-blue-200 text-[#1D4ED8] rounded-md hover:bg-blue-100 cursor-pointer transition-colors"
+                            >
+                              <Pencil className="w-3 h-3 shrink-0" />
+                              <span className="max-w-[140px] truncate">
+                                {formatApprovalLimitSummary(
+                                  true,
+                                  u.approvalLevel,
+                                  u.approvalLimit,
+                                  u.unlimitedApproval,
+                                  currencyLabel,
+                                  false,
+                                )}
+                              </span>
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-slate-400">Staff only</span>
+                          )}
                         </td>
                         <td className="py-3 px-2.5 text-center">
                           <input
@@ -704,7 +1009,7 @@ export function AdminModule() {
               </table>
             </div>
             <div className="px-6 py-3 bg-slate-50 border-t border-slate-200 text-[11px] text-slate-500">
-              Assign a user&apos;s <strong className="text-slate-700">Department</strong>, tick <strong className="text-slate-700">Dept. Head</strong> to grant department transaction/approval rights, and tick <strong className="text-slate-700">Edit Master Data</strong> (or individual registry cells) to allow editing static master records.
+              Department staff can create &amp; edit <strong className="text-slate-700">transactions</strong> in their own department (such as SO/SQ, WO, PR, PO Draft). Tick <strong className="text-slate-700">Dept. Head</strong> to grant approval authority and click <strong className="text-slate-700">Approval Limit</strong> to cap value (e.g., PO approval). Keep <strong className="text-slate-700">Edit Master Data</strong> unchecked to lock static master registries.
             </div>
           </div>
 
@@ -736,6 +1041,7 @@ export function AdminModule() {
                     <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
                       <th className="py-2.5 px-4">Invited User</th>
                       <th className="py-2.5 px-4">Department & Head</th>
+                      <th className="py-2.5 px-4">Company Access</th>
                       <th className="py-2.5 px-4">Master Data Edit</th>
                       <th className="py-2.5 px-4">Status</th>
                       <th className="py-2.5 px-4">Invited By</th>
@@ -745,10 +1051,16 @@ export function AdminModule() {
                   <tbody className="divide-y divide-slate-100 text-xs">
                     {userInvites.map((inv) => {
                       const isHead = deriveIsDepartmentHead(inv.role, inv.isDepartmentHead);
-                      const enabledCount =
-                        inv.role === 'admin'
-                          ? MASTER_PERMISSION_KEYS.length
-                          : MASTER_PERMISSION_KEYS.filter((k) => Boolean(inv.masterPermissions?.[k])).length;
+                      const isAdminInvite = inv.role === 'admin' || inv.department === 'Executive';
+                      const enabledCount = isAdminInvite
+                        ? MASTER_PERMISSION_KEYS.length
+                        : MASTER_PERMISSION_KEYS.filter((k) => Boolean(inv.masterPermissions?.[k])).length;
+                      const accessSummary = formatCompanyAccessSummary(
+                        inv.companyAccessMode,
+                        inv.allowedCompanyIds,
+                        companies,
+                        isAdminInvite,
+                      );
                       return (
                         <tr key={inv.id} className="hover:bg-slate-50 transition-colors">
                           <td className="py-3 px-4 whitespace-nowrap">
@@ -757,6 +1069,12 @@ export function AdminModule() {
                           </td>
                           <td className="py-3 px-4 whitespace-nowrap text-slate-800">
                             {formatUserRoleSummary(inv.department, isHead, inv.role)}
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap text-slate-700">
+                            <span className="inline-flex items-center gap-1.5">
+                              <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              {accessSummary}
+                            </span>
                           </td>
                           <td className="py-3 px-4 whitespace-nowrap font-mono tabular-nums text-slate-600">
                             {inv.role === 'admin'
@@ -813,15 +1131,248 @@ export function AdminModule() {
         </div>
       )}
 
+      {/* Security Settings (Admin Only) */}
+      {tab === 'security' && isRealAdmin && (
+        <form
+          onSubmit={(e) => void handleSaveSecuritySettings(e)}
+          className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+        >
+          <div className="px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                <Lock className="w-4 h-4 text-[#1D4ED8]" />
+                Workspace Security Settings
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Controls enforced across login, company isolation, session timeout, audit visibility, and data exports.
+              </p>
+            </div>
+            <button type="submit" disabled={savingSecurity} className={btnPrimary}>
+              {savingSecurity ? 'Saving...' : 'Save Security Settings'}
+            </button>
+          </div>
+
+          <div className="p-6 space-y-6">
+            {/* Access & Sign-In Policies */}
+            <div className="space-y-3">
+              <h3 className="text-xs font-semibold text-slate-900">Sign-In &amp; Onboarding</h3>
+              <label className="flex items-start justify-between gap-4 p-4 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer">
+                <div>
+                  <p className="text-xs font-semibold text-slate-900">
+                    Require Admin Approval for New Google Sign-Ins
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                    Uninvited users who sign in with Google start deactivated with zero company access until an Administrator assigns their department and allowed companies.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={securityDraft.requirePreApproval}
+                  onChange={(e) =>
+                    setSecurityDraft((prev) => ({ ...prev, requirePreApproval: e.target.checked }))
+                  }
+                  className="mt-0.5 w-4 h-4 rounded border-slate-300 text-[#1D4ED8] focus:ring-[#1D4ED8] shrink-0"
+                />
+              </label>
+
+              <label className="flex items-start justify-between gap-4 p-4 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer">
+                <div>
+                  <p className="text-xs font-semibold text-slate-900">
+                    Allow Local Username / Password Login
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                    Disable this if your organization requires Google sign-in only. Active local sessions are signed out automatically on refresh.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={securityDraft.allowLocalLogin}
+                  onChange={(e) =>
+                    setSecurityDraft((prev) => ({ ...prev, allowLocalLogin: e.target.checked }))
+                  }
+                  className="mt-0.5 w-4 h-4 rounded border-slate-300 text-[#1D4ED8] focus:ring-[#1D4ED8] shrink-0"
+                />
+              </label>
+            </div>
+
+            {/* Password & Session Policies */}
+            <div className="space-y-3 pt-4 border-t border-slate-100">
+              <h3 className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 text-slate-400" />
+                Passwords &amp; Session Timeout
+              </h3>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <Field label="Minimum Password Length (Local Accounts)">
+                  <select
+                    value={securityDraft.minPasswordLength}
+                    onChange={(e) =>
+                      setSecurityDraft((prev) => ({
+                        ...prev,
+                        minPasswordLength: Number(e.target.value),
+                      }))
+                    }
+                    className={inputCls}
+                  >
+                    <option value={6}>6 characters</option>
+                    <option value={8}>8 characters (Recommended)</option>
+                    <option value={10}>10 characters</option>
+                    <option value={12}>12 characters</option>
+                  </select>
+                </Field>
+                <Field label="Auto Sign-Out After Inactivity">
+                  <select
+                    value={securityDraft.sessionIdleTimeoutMinutes}
+                    onChange={(e) =>
+                      setSecurityDraft((prev) => ({
+                        ...prev,
+                        sessionIdleTimeoutMinutes: Number(e.target.value),
+                      }))
+                    }
+                    className={inputCls}
+                  >
+                    <option value={0}>Off (stay signed in)</option>
+                    <option value={15}>15 minutes</option>
+                    <option value={30}>30 minutes</option>
+                    <option value={60}>1 hour (Recommended)</option>
+                    <option value={120}>2 hours</option>
+                    <option value={240}>4 hours</option>
+                  </select>
+                </Field>
+              </div>
+              <label className="flex items-start justify-between gap-4 p-4 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer">
+                <div>
+                  <p className="text-xs font-semibold text-slate-900">
+                    Require Letters &amp; Numbers in Passwords
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Requires newly created local account passwords to include at least one letter and one digit.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={securityDraft.requireStrongPassword}
+                  onChange={(e) =>
+                    setSecurityDraft((prev) => ({
+                      ...prev,
+                      requireStrongPassword: e.target.checked,
+                    }))
+                  }
+                  className="mt-0.5 w-4 h-4 rounded border-slate-300 text-[#1D4ED8] focus:ring-[#1D4ED8] shrink-0"
+                />
+              </label>
+            </div>
+
+            {/* Data Governance Policies */}
+            <div className="space-y-3 pt-4 border-t border-slate-100">
+              <h3 className="text-xs font-semibold text-slate-900">Audit &amp; Data Protection</h3>
+              <label className="flex items-start justify-between gap-4 p-4 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer">
+                <div>
+                  <p className="text-xs font-semibold text-slate-900">
+                    Restrict Audit Log to Administrators Only
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                    When enabled, only System Admins can view the workspace audit trail (enforced directly in database security rules).
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={securityDraft.restrictAuditLogsToAdmins}
+                  onChange={(e) =>
+                    setSecurityDraft((prev) => ({
+                      ...prev,
+                      restrictAuditLogsToAdmins: e.target.checked,
+                    }))
+                  }
+                  className="mt-0.5 w-4 h-4 rounded border-slate-300 text-[#1D4ED8] focus:ring-[#1D4ED8] shrink-0"
+                />
+              </label>
+
+              <label className="flex items-start justify-between gap-4 p-4 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer">
+                <div>
+                  <p className="text-xs font-semibold text-slate-900">
+                    Allow Non-Admin Users to Export CSV Files
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                    Turn off to hide CSV download buttons for non-admin staff while still allowing Administrators to export reports.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={securityDraft.allowCsvExport}
+                  onChange={(e) =>
+                    setSecurityDraft((prev) => ({ ...prev, allowCsvExport: e.target.checked }))
+                  }
+                  className="mt-0.5 w-4 h-4 rounded border-slate-300 text-[#1D4ED8] focus:ring-[#1D4ED8] shrink-0"
+                />
+              </label>
+            </div>
+
+            {/* Purchasing Approval & Email Dispatch */}
+            <div className="space-y-3 pt-4 border-t border-slate-100">
+              <h3 className="text-xs font-semibold text-slate-900">
+                Purchasing Approval &amp; Email Dispatch
+              </h3>
+              <label className="flex items-start justify-between gap-4 p-4 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer">
+                <div>
+                  <p className="text-xs font-semibold text-slate-900">
+                    Require Dept. Head Approval on Purchase Orders
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                    When enabled, Purchasing staff submit POs for approval by a Purchasing Manager (Dept. Head) within their configured value limit before issuing to suppliers.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={securityDraft.poApprovalRequired}
+                  onChange={(e) =>
+                    setSecurityDraft((prev) => ({
+                      ...prev,
+                      poApprovalRequired: e.target.checked,
+                    }))
+                  }
+                  className="mt-0.5 w-4 h-4 rounded border-slate-300 text-[#1D4ED8] focus:ring-[#1D4ED8] shrink-0"
+                />
+              </label>
+
+              <div className="p-4 border border-slate-200 rounded-lg space-y-2">
+                <Field label="Default Internal CC Email for Approved POs">
+                  <input
+                    type="email"
+                    value={securityDraft.poInternalCcEmail}
+                    onChange={(e) =>
+                      setSecurityDraft((prev) => ({
+                        ...prev,
+                        poInternalCcEmail: e.target.value,
+                      }))
+                    }
+                    placeholder={activeCompany?.contactEmail || 'procurement@company.com'}
+                    className={inputCls}
+                  />
+                </Field>
+                <p className="text-[11px] text-slate-500">
+                  Pre-filled as the CC recipient whenever an approved Purchase Order is dispatched to a supplier. Leaves blank to fall back to the active company contact email.
+                </p>
+              </div>
+            </div>
+
+            <div className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-3 text-[11px] text-slate-600 leading-relaxed">
+              Always-on database safeguards: per-user company isolation on every record query and write, cross-company document link validation, immutable audit trail (no edits or deletes), and self-lockout protection preventing Admins from removing their own access.
+            </div>
+          </div>
+        </form>
+      )}
+
       {/* Auto-Running Document Numbering */}
       {tab === 'numbering' && isRealAdmin && <DocumentNumberingTab />}
 
       {/* Immutable Audit Log */}
       {tab === 'audit' && (
         <div className="space-y-4">
-          {!hasAnyMasterAccess && !isRealAdmin ? (
+          {!isRealAdmin && (securitySettings.restrictAuditLogsToAdmins || !hasAnyMasterAccess) ? (
             <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-xs text-slate-500">
-              Audit logs are visible only to Admins and users authorized to maintain static master data.
+              {securitySettings.restrictAuditLogsToAdmins
+                ? 'Audit logs are restricted to Administrators by your workspace Security Settings.'
+                : 'Audit logs are visible only to Admins and users authorized to maintain static master data.'}
             </div>
           ) : (
             <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -859,10 +1410,13 @@ export function AdminModule() {
                     <option value="shifts">Shifts</option>
                     <option value="inventory">Inventory</option>
                     <option value="financeTerms">Finance Terms</option>
+                    <option value="purchaseRequisitions">Purchase Requisitions</option>
+                    <option value="purchaseOrders">Purchase Orders</option>
                     <option value="companies">Companies</option>
                     <option value="documentSequences">Document Numbering</option>
                     <option value="customsDeclarations">Kastam &amp; LMW</option>
                     <option value="users">User Permissions</option>
+                    <option value="securitySettings">Security Settings</option>
                   </select>
                 </div>
               </div>
@@ -1121,6 +1675,55 @@ export function AdminModule() {
             </div>
           </div>
 
+          {inviteForm.department !== 'Executive' &&
+            inviteForm.department !== 'General' &&
+            inviteForm.isDepartmentHead && (
+              <div className="p-3.5 bg-blue-50/60 border border-blue-200 rounded-lg space-y-3">
+                <p className="text-[11px] font-semibold text-blue-900">
+                  Approval Authority &amp; Value Limit
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <Field label="Approval Level Label">
+                    <input
+                      type="text"
+                      value={inviteForm.approvalLevel}
+                      onChange={(e) =>
+                        setInviteForm((prev) => ({ ...prev, approvalLevel: e.target.value }))
+                      }
+                      placeholder="e.g. Level 1 Manager"
+                      className={inputCls}
+                      maxLength={40}
+                    />
+                  </Field>
+                  <Field label={`Max Approval Value (${currencyLabel})`}>
+                    <input
+                      type="number"
+                      min="0"
+                      step="100"
+                      disabled={inviteForm.unlimitedApproval}
+                      value={inviteForm.unlimitedApproval ? '' : inviteForm.approvalLimit}
+                      onChange={(e) =>
+                        setInviteForm((prev) => ({ ...prev, approvalLimit: e.target.value }))
+                      }
+                      placeholder={inviteForm.unlimitedApproval ? 'Unlimited' : 'e.g. 50000'}
+                      className={`${inputCls} disabled:bg-slate-100 disabled:text-slate-400`}
+                    />
+                  </Field>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={inviteForm.unlimitedApproval}
+                    onChange={(e) =>
+                      setInviteForm((prev) => ({ ...prev, unlimitedApproval: e.target.checked }))
+                    }
+                    className="w-4 h-4 rounded border-slate-300 text-[#1D4ED8] focus:ring-[#1D4ED8]"
+                  />
+                  Unlimited approval value
+                </label>
+              </div>
+            )}
+
           <div className="space-y-2.5 pt-1">
             <label
               className={`flex items-center justify-between gap-3 px-3.5 py-2.5 border rounded-lg text-xs transition-colors ${
@@ -1199,6 +1802,128 @@ export function AdminModule() {
                 );
               })}
             </div>
+          </div>
+
+          {/* Company Access Control */}
+          <div className="space-y-2.5 pt-2 border-t border-slate-100">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-700 flex items-center gap-1.5">
+                <Building2 className="w-3.5 h-3.5 text-slate-400" />
+                Company Access
+              </span>
+              {inviteForm.department === 'Executive' && (
+                <span className="text-[11px] text-slate-500">
+                  Admins always access all companies
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <label
+                className={`flex items-center gap-2.5 px-3 py-2 border rounded-lg text-xs ${
+                  inviteForm.department === 'Executive'
+                    ? 'border-blue-200 bg-blue-50/40 text-slate-600 cursor-not-allowed'
+                    : inviteForm.companyAccessMode === 'all'
+                      ? 'border-[#1D4ED8] bg-blue-50/50 text-slate-900 cursor-pointer'
+                      : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 cursor-pointer'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="invite-company-access"
+                  disabled={inviteForm.department === 'Executive'}
+                  checked={
+                    inviteForm.department === 'Executive' ||
+                    inviteForm.companyAccessMode === 'all'
+                  }
+                  onChange={() =>
+                    setInviteForm((prev) => ({
+                      ...prev,
+                      companyAccessMode: 'all',
+                      allowedCompanyIds: [],
+                    }))
+                  }
+                  className="text-[#1D4ED8] focus:ring-[#1D4ED8]"
+                />
+                <span>All Companies</span>
+              </label>
+              <label
+                className={`flex items-center gap-2.5 px-3 py-2 border rounded-lg text-xs ${
+                  inviteForm.department === 'Executive'
+                    ? 'border-slate-200 bg-slate-50 text-slate-400 cursor-not-allowed'
+                    : inviteForm.companyAccessMode === 'restricted'
+                      ? 'border-[#1D4ED8] bg-blue-50/50 text-slate-900 cursor-pointer'
+                      : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 cursor-pointer'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="invite-company-access"
+                  disabled={inviteForm.department === 'Executive'}
+                  checked={
+                    inviteForm.department !== 'Executive' &&
+                    inviteForm.companyAccessMode === 'restricted'
+                  }
+                  onChange={() =>
+                    setInviteForm((prev) => ({
+                      ...prev,
+                      companyAccessMode: 'restricted',
+                      allowedCompanyIds:
+                        prev.allowedCompanyIds.length > 0
+                          ? prev.allowedCompanyIds
+                          : activeCompanyId
+                            ? [activeCompanyId]
+                            : companies[0]
+                              ? [companies[0].id]
+                              : [],
+                    }))
+                  }
+                  className="text-[#1D4ED8] focus:ring-[#1D4ED8]"
+                />
+                <span>Selected Companies Only</span>
+              </label>
+            </div>
+            {inviteForm.department !== 'Executive' &&
+              inviteForm.companyAccessMode === 'restricted' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {companies.length === 0 ? (
+                    <p className="text-[11px] text-amber-700 col-span-2">
+                      No companies created yet. Choose All Companies or create a company first.
+                    </p>
+                  ) : (
+                    companies.map((c) => {
+                      const checked = inviteForm.allowedCompanyIds.includes(c.id);
+                      return (
+                        <label
+                          key={c.id}
+                          className={`flex items-center gap-2 px-3 py-2 border rounded-lg text-xs cursor-pointer transition-colors ${
+                            checked
+                              ? 'border-[#1D4ED8]/50 bg-blue-50/40 text-slate-900'
+                              : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) =>
+                              setInviteForm((prev) => ({
+                                ...prev,
+                                allowedCompanyIds: e.target.checked
+                                  ? [...prev.allowedCompanyIds, c.id]
+                                  : prev.allowedCompanyIds.filter((id) => id !== c.id),
+                              }))
+                            }
+                            className="w-3.5 h-3.5 rounded border-slate-300 text-[#1D4ED8] focus:ring-[#1D4ED8]"
+                          />
+                          <span className="truncate">
+                            <span className="font-mono font-medium">{c.code}</span>
+                            <span className="text-slate-500"> · {c.name}</span>
+                          </span>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+              )}
           </div>
 
           <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-200">
@@ -1330,8 +2055,30 @@ export function AdminModule() {
         ) : (
           <form onSubmit={(e) => void handleCreateLocalUser(e)} className="space-y-4">
             {localError && (
-              <div className="px-3.5 py-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 leading-relaxed">
-                {localError}
+              <div className="px-3.5 py-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 leading-relaxed space-y-2">
+                <p className="font-medium">{localError}</p>
+                {localError.includes('Email/Password sign-in is not enabled') && (
+                  <div className="pt-1.5 border-t border-red-200/80 text-red-800 space-y-1.5">
+                    <ol className="list-decimal list-inside space-y-0.5 text-[11px]">
+                      <li>
+                        Open Firebase Console for project{' '}
+                        <span className="font-mono font-semibold">{FIREBASE_PROJECT_ID}</span>.
+                      </li>
+                      <li>Go to Authentication → Sign-in method → Email/Password.</li>
+                      <li>Turn on Enable (leave Email link off) and click Save.</li>
+                      <li>Return here and click Create User again.</li>
+                    </ol>
+                    <a
+                      href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/providers`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-900 underline hover:text-red-700"
+                    >
+                      Open Firebase Sign-in Providers
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1398,13 +2145,16 @@ export function AdminModule() {
               </Field>
             </div>
 
-            <Field label="Initial Password (min 6 characters)" required>
+            <Field
+              label={`Initial Password (min ${securitySettings.minPasswordLength} chars${securitySettings.requireStrongPassword ? ', letters & numbers' : ''})`}
+              required
+            >
               <div className="flex items-center gap-2">
                 <div className="relative flex-1">
                   <input
                     type={showLocalPw ? 'text' : 'password'}
                     required
-                    minLength={6}
+                    minLength={securitySettings.minPasswordLength}
                     value={localForm.password}
                     onChange={(e) =>
                       setLocalForm((prev) => ({ ...prev, password: e.target.value }))
@@ -1423,7 +2173,12 @@ export function AdminModule() {
                 <button
                   type="button"
                   onClick={() =>
-                    setLocalForm((prev) => ({ ...prev, password: generateTempPassword(12) }))
+                    setLocalForm((prev) => ({
+                      ...prev,
+                      password: generateTempPassword(
+                        Math.max(12, securitySettings.minPasswordLength),
+                      ),
+                    }))
                   }
                   className={btnSecondary}
                   title="Generate strong random password"
@@ -1499,6 +2254,53 @@ export function AdminModule() {
               </div>
             </div>
 
+            {localForm.department !== 'General' && localForm.isDepartmentHead && (
+              <div className="p-3.5 bg-blue-50/60 border border-blue-200 rounded-lg space-y-3">
+                <p className="text-[11px] font-semibold text-blue-900">
+                  Approval Authority &amp; Value Limit
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <Field label="Approval Level Label">
+                    <input
+                      type="text"
+                      value={localForm.approvalLevel}
+                      onChange={(e) =>
+                        setLocalForm((prev) => ({ ...prev, approvalLevel: e.target.value }))
+                      }
+                      placeholder="e.g. Level 1 Manager"
+                      className={inputCls}
+                      maxLength={40}
+                    />
+                  </Field>
+                  <Field label={`Max Approval Value (${currencyLabel})`}>
+                    <input
+                      type="number"
+                      min="0"
+                      step="100"
+                      disabled={localForm.unlimitedApproval}
+                      value={localForm.unlimitedApproval ? '' : localForm.approvalLimit}
+                      onChange={(e) =>
+                        setLocalForm((prev) => ({ ...prev, approvalLimit: e.target.value }))
+                      }
+                      placeholder={localForm.unlimitedApproval ? 'Unlimited' : 'e.g. 50000'}
+                      className={`${inputCls} disabled:bg-slate-100 disabled:text-slate-400`}
+                    />
+                  </Field>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={localForm.unlimitedApproval}
+                    onChange={(e) =>
+                      setLocalForm((prev) => ({ ...prev, unlimitedApproval: e.target.checked }))
+                    }
+                    className="w-4 h-4 rounded border-slate-300 text-[#1D4ED8] focus:ring-[#1D4ED8]"
+                  />
+                  Unlimited approval value
+                </label>
+              </div>
+            )}
+
             <div className="space-y-2.5 pt-1">
               <label
                 className={`flex items-center justify-between gap-3 px-3.5 py-2.5 border rounded-lg text-xs transition-colors cursor-pointer ${
@@ -1570,6 +2372,108 @@ export function AdminModule() {
               </div>
             </div>
 
+            {/* Company Access Control */}
+            <div className="space-y-2.5 pt-2 border-t border-slate-100">
+              <span className="text-xs font-medium text-slate-700 flex items-center gap-1.5">
+                <Building2 className="w-3.5 h-3.5 text-slate-400" />
+                Company Access
+              </span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <label
+                  className={`flex items-center gap-2.5 px-3 py-2 border rounded-lg text-xs cursor-pointer ${
+                    localForm.companyAccessMode === 'all'
+                      ? 'border-[#1D4ED8] bg-blue-50/50 text-slate-900'
+                      : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="local-company-access"
+                    checked={localForm.companyAccessMode === 'all'}
+                    onChange={() =>
+                      setLocalForm((prev) => ({
+                        ...prev,
+                        companyAccessMode: 'all',
+                        allowedCompanyIds: [],
+                      }))
+                    }
+                    className="text-[#1D4ED8] focus:ring-[#1D4ED8]"
+                  />
+                  <span>All Companies</span>
+                </label>
+                <label
+                  className={`flex items-center gap-2.5 px-3 py-2 border rounded-lg text-xs cursor-pointer ${
+                    localForm.companyAccessMode === 'restricted'
+                      ? 'border-[#1D4ED8] bg-blue-50/50 text-slate-900'
+                      : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="local-company-access"
+                    checked={localForm.companyAccessMode === 'restricted'}
+                    onChange={() =>
+                      setLocalForm((prev) => ({
+                        ...prev,
+                        companyAccessMode: 'restricted',
+                        allowedCompanyIds:
+                          prev.allowedCompanyIds.length > 0
+                            ? prev.allowedCompanyIds
+                            : activeCompanyId
+                              ? [activeCompanyId]
+                              : companies[0]
+                                ? [companies[0].id]
+                                : [],
+                      }))
+                    }
+                    className="text-[#1D4ED8] focus:ring-[#1D4ED8]"
+                  />
+                  <span>Selected Companies Only</span>
+                </label>
+              </div>
+              {localForm.companyAccessMode === 'restricted' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {companies.length === 0 ? (
+                    <p className="text-[11px] text-amber-700 col-span-2">
+                      No companies created yet. Choose All Companies or create a company first.
+                    </p>
+                  ) : (
+                    companies.map((c) => {
+                      const checked = localForm.allowedCompanyIds.includes(c.id);
+                      return (
+                        <label
+                          key={c.id}
+                          className={`flex items-center gap-2 px-3 py-2 border rounded-lg text-xs cursor-pointer transition-colors ${
+                            checked
+                              ? 'border-[#1D4ED8]/50 bg-blue-50/40 text-slate-900'
+                              : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) =>
+                              setLocalForm((prev) => ({
+                                ...prev,
+                                allowedCompanyIds: e.target.checked
+                                  ? [...prev.allowedCompanyIds, c.id]
+                                  : prev.allowedCompanyIds.filter((id) => id !== c.id),
+                              }))
+                            }
+                            className="w-3.5 h-3.5 rounded border-slate-300 text-[#1D4ED8] focus:ring-[#1D4ED8]"
+                          />
+                          <span className="truncate">
+                            <span className="font-mono font-medium">{c.code}</span>
+                            <span className="text-slate-500"> · {c.name}</span>
+                          </span>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+            </div>
+
             <p className="text-[11px] text-slate-500 leading-relaxed">
               Administrator role stays restricted to verified Google accounts. Passwords are stored securely in Firebase Authentication (never in Firestore).
             </p>
@@ -1588,6 +2492,205 @@ export function AdminModule() {
             </div>
           </form>
         )}
+      </Modal>
+
+      {/* Edit User Company Access Modal */}
+      <Modal
+        open={Boolean(companyAccessTarget)}
+        title={
+          companyAccessTarget
+            ? `Company Access — ${companyAccessTarget.displayName}`
+            : 'Company Access'
+        }
+        subtitle="Control which companies this user can view, switch to, and edit. Enforced directly in database security rules."
+        onClose={() => setCompanyAccessTarget(null)}
+        maxWidth="max-w-lg"
+      >
+        <form onSubmit={(e) => void handleSaveCompanyAccess(e)} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <label
+              className={`flex items-start gap-2.5 p-3 border rounded-lg text-xs cursor-pointer transition-colors ${
+                editCompanyMode === 'all'
+                  ? 'border-[#1D4ED8] bg-blue-50/50 text-slate-900'
+                  : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+              }`}
+            >
+              <input
+                type="radio"
+                name="edit-company-mode"
+                checked={editCompanyMode === 'all'}
+                onChange={() => {
+                  setEditCompanyMode('all');
+                  setEditAllowedCompanyIds([]);
+                }}
+                className="mt-0.5 text-[#1D4ED8] focus:ring-[#1D4ED8]"
+              />
+              <div>
+                <p className="font-semibold">All Companies</p>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Can access current and future companies.
+                </p>
+              </div>
+            </label>
+            <label
+              className={`flex items-start gap-2.5 p-3 border rounded-lg text-xs cursor-pointer transition-colors ${
+                editCompanyMode === 'restricted'
+                  ? 'border-[#1D4ED8] bg-blue-50/50 text-slate-900'
+                  : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+              }`}
+            >
+              <input
+                type="radio"
+                name="edit-company-mode"
+                checked={editCompanyMode === 'restricted'}
+                onChange={() => setEditCompanyMode('restricted')}
+                className="mt-0.5 text-[#1D4ED8] focus:ring-[#1D4ED8]"
+              />
+              <div>
+                <p className="font-semibold">Selected Companies</p>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Strictly isolated to checked companies only.
+                </p>
+              </div>
+            </label>
+          </div>
+
+          {editCompanyMode === 'restricted' && (
+            <div className="space-y-2">
+              <p className="text-xs font-medium text-slate-700">Allowed Companies</p>
+              {companies.length === 0 ? (
+                <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                  No companies available yet. Create a company first or select All Companies.
+                </p>
+              ) : (
+                <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+                  {companies.map((c) => {
+                    const checked = editAllowedCompanyIds.includes(c.id);
+                    return (
+                      <label
+                        key={c.id}
+                        className={`flex items-center justify-between gap-3 px-3 py-2.5 border rounded-lg text-xs cursor-pointer transition-colors ${
+                          checked
+                            ? 'border-[#1D4ED8]/50 bg-blue-50/40 text-slate-900'
+                            : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) =>
+                              setEditAllowedCompanyIds((prev) =>
+                                e.target.checked
+                                  ? [...prev, c.id]
+                                  : prev.filter((id) => id !== c.id),
+                              )
+                            }
+                            className="w-4 h-4 rounded border-slate-300 text-[#1D4ED8] focus:ring-[#1D4ED8]"
+                          />
+                          <span className="truncate">
+                            <span className="font-mono font-semibold">{c.code}</span>
+                            <span className="text-slate-500"> · {c.name}</span>
+                          </span>
+                        </span>
+                        <span className="text-[11px] text-slate-400 shrink-0">
+                          {c.status}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-200">
+            <button
+              type="button"
+              onClick={() => setCompanyAccessTarget(null)}
+              className={btnSecondary}
+            >
+              Cancel
+            </button>
+            <button type="submit" disabled={savingCompanyAccess} className={btnPrimary}>
+              {savingCompanyAccess ? 'Saving...' : 'Save Company Access'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Edit User Approval Authority & Value Limit Modal */}
+      <Modal
+        open={Boolean(approvalTarget)}
+        title={
+          approvalTarget
+            ? `Approval Limit — ${approvalTarget.displayName}`
+            : 'Approval Limit'
+        }
+        onClose={() => setApprovalTarget(null)}
+        maxWidth="max-w-md"
+      >
+        <form onSubmit={handleSaveApprovalSettings} className="space-y-4">
+          <div className="bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5 text-xs text-slate-600">
+            Configure the approval level label and maximum document value (such as Purchase Order total in <strong className="font-semibold">{currencyLabel}</strong>) that{' '}
+            <span className="font-medium text-slate-900">{approvalTarget?.displayName}</span>{' '}
+            is authorized to approve.
+          </div>
+
+          <Field label="Approval Level Label">
+            <input
+              type="text"
+              value={editApprovalLevel}
+              onChange={(e) => setEditApprovalLevel(e.target.value)}
+              placeholder="e.g. Level 1 Manager, Level 2 Director"
+              className={inputCls}
+              maxLength={40}
+            />
+          </Field>
+
+          <label className="flex items-start gap-2.5 p-3 border border-slate-200 rounded-lg cursor-pointer hover:bg-slate-50">
+            <input
+              type="checkbox"
+              checked={editUnlimitedApproval}
+              onChange={(e) => setEditUnlimitedApproval(e.target.checked)}
+              className="mt-0.5 w-4 h-4 rounded border-slate-300 text-[#1D4ED8] focus:ring-[#1D4ED8]"
+            />
+            <div>
+              <p className="text-xs font-semibold text-slate-900">Unlimited approval value</p>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Allow this Department Head to approve any document amount regardless of value.
+              </p>
+            </div>
+          </label>
+
+          {!editUnlimitedApproval && (
+            <Field label={`Maximum Approval Value (${currencyLabel})`} required>
+              <input
+                type="number"
+                min="1"
+                step="any"
+                required
+                value={editApprovalLimit}
+                onChange={(e) => setEditApprovalLimit(e.target.value)}
+                placeholder="e.g. 25000"
+                className={inputCls}
+              />
+            </Field>
+          )}
+
+          <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-200">
+            <button
+              type="button"
+              onClick={() => setApprovalTarget(null)}
+              className={btnSecondary}
+            >
+              Cancel
+            </button>
+            <button type="submit" disabled={savingApproval} className={btnPrimary}>
+              {savingApproval ? 'Saving...' : 'Save Approval Limit'}
+            </button>
+          </div>
+        </form>
       </Modal>
     </div>
   );

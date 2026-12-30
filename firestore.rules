@@ -68,11 +68,38 @@ service cloud.firestore {
       );
     }
 
-    function hasRole(expectedRole) {
+    function inDepartment(dept) {
       return isProvisionedLocalOrVerified() &&
         userProfileExists() &&
         userProfile().isActive == true &&
-        userProfile().role == expectedRole;
+        userProfile().department == dept;
+    }
+
+    function isDepartmentHeadOf(dept, fallbackRole) {
+      return isProvisionedLocalOrVerified() &&
+        userProfileExists() &&
+        userProfile().isActive == true &&
+        (
+          (userProfile().department == dept && 'isDepartmentHead' in userProfile() && userProfile().isDepartmentHead == true)
+          || userProfile().role == fallbackRole
+        );
+    }
+
+    function poApprovalRequired() {
+      return !exists(/databases/$(database)/documents/securitySettings/global)
+        || !('poApprovalRequired' in get(/databases/$(database)/documents/securitySettings/global).data)
+        || get(/databases/$(database)/documents/securitySettings/global).data.poApprovalRequired == true;
+    }
+
+    function canApprovePoAmount(amount) {
+      return isAdmin() || (
+        isDepartmentHeadOf('Purchasing', 'purchasing_head')
+        && (
+          !('approvalLimit' in userProfile())
+          || ('unlimitedApproval' in userProfile() && userProfile().unlimitedApproval == true)
+          || amount <= userProfile().approvalLimit
+        )
+      );
     }
 
     function hasMasterPermission(key) {
@@ -186,20 +213,93 @@ service cloud.firestore {
       return data.updatedAt == request.time;
     }
 
+    function isValidCompanyAccessMode(val) {
+      return val is string && val in ['all', 'restricted'];
+    }
+
+    function isValidAllowedCompanyIds(listVal) {
+      return listVal is list
+        && listVal.size() <= 50
+        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() >= 1 && listVal[0].size() <= 128));
+    }
+
+    function hasCompanyAccess(companyId) {
+      return isAdmin() || (
+        isActiveUser() && (
+          !('companyAccessMode' in userProfile())
+          || userProfile().companyAccessMode == 'all'
+          || (
+            userProfile().companyAccessMode == 'restricted'
+            && 'allowedCompanyIds' in userProfile()
+            && userProfile().allowedCompanyIds is list
+            && companyId in userProfile().allowedCompanyIds
+          )
+        )
+      );
+    }
+
+    function canAccessRecordData(data) {
+      return isAdmin() || (
+        isActiveUser() && (
+          ('companyId' in data && data.companyId is string && data.companyId.size() > 0 && hasCompanyAccess(data.companyId))
+          || (!('companyId' in data) && (!('companyAccessMode' in userProfile()) || userProfile().companyAccessMode == 'all'))
+        )
+      );
+    }
+
+    function matchesParentCompany(parentData, childData) {
+      return !('companyId' in parentData)
+        || !('companyId' in childData)
+        || parentData.companyId == childData.companyId;
+    }
+
+    function requirePreApprovalEnabled() {
+      return !exists(/databases/$(database)/documents/securitySettings/global)
+        || get(/databases/$(database)/documents/securitySettings/global).data.requirePreApproval == true;
+    }
+
+    function auditLogsRestrictedToAdmins() {
+      return !exists(/databases/$(database)/documents/securitySettings/global)
+        || get(/databases/$(database)/documents/securitySettings/global).data.restrictAuditLogsToAdmins == true;
+    }
+
+    function isValidSecuritySettings(data) {
+      return data.keys().hasAll(['requirePreApproval', 'allowLocalLogin', 'minPasswordLength', 'requireStrongPassword', 'sessionIdleTimeoutMinutes', 'allowCsvExport', 'restrictAuditLogsToAdmins', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['requirePreApproval', 'allowLocalLogin', 'minPasswordLength', 'requireStrongPassword', 'sessionIdleTimeoutMinutes', 'allowCsvExport', 'restrictAuditLogsToAdmins', 'poApprovalRequired', 'poInternalCcEmail', 'updatedBy', 'updatedAt'])
+        && data.requirePreApproval is bool
+        && data.allowLocalLogin is bool
+        && (data.minPasswordLength is int || data.minPasswordLength is float)
+        && data.minPasswordLength >= 6 && data.minPasswordLength <= 24
+        && data.requireStrongPassword is bool
+        && (data.sessionIdleTimeoutMinutes is int || data.sessionIdleTimeoutMinutes is float)
+        && data.sessionIdleTimeoutMinutes >= 0 && data.sessionIdleTimeoutMinutes <= 240
+        && data.allowCsvExport is bool
+        && data.restrictAuditLogsToAdmins is bool
+        && (!('poApprovalRequired' in data) || data.poApprovalRequired is bool)
+        && (!('poInternalCcEmail' in data) || isBoundedString(data.poInternalCcEmail, 0, 180))
+        && isValidId(data.updatedBy)
+        && data.updatedAt is timestamp;
+    }
+
     // 3. Entity Validation Blueprints
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'department', 'isActive', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'department', 'isDepartmentHead', 'isActive', 'authProvider', 'username', 'masterPermissions', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'department', 'isDepartmentHead', 'approvalLevel', 'approvalLimit', 'unlimitedApproval', 'isActive', 'authProvider', 'username', 'masterPermissions', 'companyAccessMode', 'allowedCompanyIds', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
         && isBoundedString(data.displayName, 1, 120)
         && isBoundedString(data.email, 3, 180)
         && isValidRole(data.role)
         && isValidDepartment(data.department)
         && (!('isDepartmentHead' in data) || data.isDepartmentHead is bool)
+        && (!('approvalLevel' in data) || isBoundedString(data.approvalLevel, 0, 40))
+        && (!('approvalLimit' in data) || isNonNegNumber(data.approvalLimit))
+        && (!('unlimitedApproval' in data) || data.unlimitedApproval is bool)
         && data.isActive is bool
         && (!('authProvider' in data) || data.authProvider in ['google', 'password'])
         && (!('username' in data) || isBoundedString(data.username, 0, 64))
         && (!('masterPermissions' in data) || isValidMasterPermissions(data.masterPermissions))
+        && (!('companyAccessMode' in data) || isValidCompanyAccessMode(data.companyAccessMode))
+        && (!('allowedCompanyIds' in data) || isValidAllowedCompanyIds(data.allowedCompanyIds))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -210,13 +310,18 @@ service cloud.firestore {
 
     function isValidUserInvite(data) {
       return data.keys().hasAll(['email', 'displayName', 'role', 'department', 'masterPermissions', 'isActive', 'status', 'invitedBy', 'ownerId', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['email', 'displayName', 'role', 'department', 'isDepartmentHead', 'masterPermissions', 'isActive', 'status', 'invitedBy', 'acceptedUid', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'displayName', 'role', 'department', 'isDepartmentHead', 'approvalLevel', 'approvalLimit', 'unlimitedApproval', 'masterPermissions', 'companyAccessMode', 'allowedCompanyIds', 'isActive', 'status', 'invitedBy', 'acceptedUid', 'ownerId', 'createdAt', 'updatedAt'])
         && isBoundedString(data.email, 3, 180)
         && isBoundedString(data.displayName, 1, 120)
         && isValidRole(data.role)
         && isValidDepartment(data.department)
         && (!('isDepartmentHead' in data) || data.isDepartmentHead is bool)
+        && (!('approvalLevel' in data) || isBoundedString(data.approvalLevel, 0, 40))
+        && (!('approvalLimit' in data) || isNonNegNumber(data.approvalLimit))
+        && (!('unlimitedApproval' in data) || data.unlimitedApproval is bool)
         && isValidMasterPermissions(data.masterPermissions)
+        && (!('companyAccessMode' in data) || isValidCompanyAccessMode(data.companyAccessMode))
+        && (!('allowedCompanyIds' in data) || isValidAllowedCompanyIds(data.allowedCompanyIds))
         && data.isActive is bool
         && data.status in ['Pending Sign-In', 'Accepted']
         && isBoundedString(data.invitedBy, 1, 120)
@@ -228,8 +333,8 @@ service cloud.firestore {
 
     function isValidAuditLog(data) {
       return data.keys().hasAll(['entityType', 'recordId', 'recordLabel', 'action', 'actorUid', 'actorName', 'actorRole', 'summary', 'changedFields', 'beforeData', 'afterData', 'createdAt'])
-        && data.keys().hasOnly(['entityType', 'recordId', 'recordLabel', 'action', 'actorUid', 'actorName', 'actorRole', 'summary', 'changedFields', 'beforeData', 'afterData', 'createdAt'])
-        && data.entityType in ['customers', 'vendors', 'boms', 'workCenters', 'shifts', 'inventory', 'financeTerms', 'materialPrices', 'users', 'companies', 'documentSequences', 'customsDeclarations']
+        && data.keys().hasOnly(['entityType', 'recordId', 'recordLabel', 'action', 'actorUid', 'actorName', 'actorRole', 'summary', 'changedFields', 'beforeData', 'afterData', 'companyId', 'createdAt'])
+        && data.entityType in ['customers', 'vendors', 'boms', 'workCenters', 'shifts', 'inventory', 'financeTerms', 'materialPrices', 'purchaseRequisitions', 'purchaseOrders', 'users', 'companies', 'documentSequences', 'customsDeclarations', 'securitySettings']
         && isBoundedString(data.recordId, 1, 128)
         && isBoundedString(data.recordLabel, 1, 180)
         && data.action in ['CREATE', 'UPDATE', 'DELETE', 'APPROVE', 'REJECT', 'PERMISSION_CHANGE']
@@ -241,6 +346,7 @@ service cloud.firestore {
         && (data.changedFields.size() == 0 || data.changedFields[0] is string)
         && data.beforeData is map && data.beforeData.size() <= 30
         && data.afterData is map && data.afterData.size() <= 30
+        && (!('companyId' in data) || isBoundedString(data.companyId, 0, 128))
         && data.createdAt is timestamp;
     }
 
@@ -408,9 +514,12 @@ service cloud.firestore {
 
     function isValidSalesOrder(data) {
       return data.keys().hasAll(['orderNumber', 'customerId', 'customerName', 'itemCode', 'partName', 'division', 'quantity', 'unitPrice', 'totalAmount', 'deliveryDate', 'notes', 'status', 'ownerId', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['orderNumber', 'customerId', 'customerName', 'itemCode', 'partName', 'division', 'quantity', 'unitPrice', 'currency', 'totalAmount', 'deliveryDate', 'notes', 'status', 'companyId', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orderNumber', 'customerId', 'customerName', 'itemCode', 'partName', 'division', 'quantity', 'unitPrice', 'currency', 'totalAmount', 'deliveryDate', 'notes', 'leadTimeAlert', 'leadTimeAlertRemark', 'leadTimeAcknowledged', 'status', 'companyId', 'ownerId', 'createdAt', 'updatedAt'])
         && (!('companyId' in data) || isBoundedString(data.companyId, 0, 128))
         && (!('currency' in data) || data.currency in ['USD', 'EUR', 'SGD', 'MYR', 'JPY'])
+        && (!('leadTimeAlert' in data) || data.leadTimeAlert is bool)
+        && (!('leadTimeAlertRemark' in data) || isBoundedString(data.leadTimeAlertRemark, 0, 400))
+        && (!('leadTimeAcknowledged' in data) || data.leadTimeAcknowledged is bool)
         && isBoundedString(data.orderNumber, 1, 40)
         && isValidId(data.customerId)
         && isBoundedString(data.customerName, 1, 140)
@@ -430,8 +539,10 @@ service cloud.firestore {
 
     function isValidWorkOrder(data) {
       return data.keys().hasAll(['woNumber', 'salesOrderId', 'salesOrderNumber', 'customerName', 'itemCode', 'partName', 'division', 'workCenter', 'quantity', 'completedQty', 'scrapQty', 'dueDate', 'priority', 'materialReady', 'assignedLead', 'status', 'ownerId', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['woNumber', 'salesOrderId', 'salesOrderNumber', 'customerName', 'itemCode', 'partName', 'division', 'workCenter', 'quantity', 'completedQty', 'scrapQty', 'dueDate', 'priority', 'materialReady', 'assignedLead', 'status', 'companyId', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['woNumber', 'salesOrderId', 'salesOrderNumber', 'customerName', 'itemCode', 'partName', 'division', 'workCenter', 'quantity', 'completedQty', 'scrapQty', 'dueDate', 'priority', 'materialReady', 'assignedLead', 'remarks', 'leadTimeAlert', 'status', 'companyId', 'ownerId', 'createdAt', 'updatedAt'])
         && (!('companyId' in data) || isBoundedString(data.companyId, 0, 128))
+        && (!('remarks' in data) || isBoundedString(data.remarks, 0, 500))
+        && (!('leadTimeAlert' in data) || data.leadTimeAlert is bool)
         && isBoundedString(data.woNumber, 1, 40)
         && isBoundedString(data.salesOrderId, 1, 128)
         && isBoundedString(data.salesOrderNumber, 1, 40)
@@ -453,21 +564,67 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPurchaseRequisition(data) {
+      return data.keys().hasAll(['prNumber', 'linkedWoId', 'linkedWoNumber', 'salesOrderNumber', 'itemCode', 'materialName', 'uom', 'requiredQty', 'suggestedOrderQty', 'shortageQty', 'requiredDate', 'suggestedOrderByDate', 'leadTimeDays', 'preferredVendorId', 'preferredVendorName', 'estimatedUnitPrice', 'estimatedTotal', 'currency', 'isUrgent', 'notes', 'requestedBy', 'convertedPoId', 'convertedPoNumber', 'status', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['prNumber', 'linkedWoId', 'linkedWoNumber', 'salesOrderNumber', 'itemCode', 'materialName', 'uom', 'requiredQty', 'suggestedOrderQty', 'shortageQty', 'requiredDate', 'suggestedOrderByDate', 'leadTimeDays', 'preferredVendorId', 'preferredVendorName', 'estimatedUnitPrice', 'estimatedTotal', 'currency', 'isUrgent', 'notes', 'requestedBy', 'convertedPoId', 'convertedPoNumber', 'status', 'companyId', 'ownerId', 'createdAt', 'updatedAt'])
+        && (!('companyId' in data) || isBoundedString(data.companyId, 0, 128))
+        && isBoundedString(data.prNumber, 1, 40)
+        && isBoundedString(data.linkedWoId, 0, 128)
+        && isBoundedString(data.linkedWoNumber, 0, 40)
+        && isBoundedString(data.salesOrderNumber, 0, 40)
+        && isBoundedString(data.itemCode, 1, 40)
+        && isBoundedString(data.materialName, 1, 160)
+        && isBoundedString(data.uom, 1, 16)
+        && isNonNegNumber(data.requiredQty)
+        && isNonNegNumber(data.suggestedOrderQty) && data.suggestedOrderQty > 0
+        && isNonNegNumber(data.shortageQty)
+        && isBoundedString(data.requiredDate, 1, 32)
+        && isBoundedString(data.suggestedOrderByDate, 1, 32)
+        && isNonNegNumber(data.leadTimeDays)
+        && isBoundedString(data.preferredVendorId, 0, 128)
+        && isBoundedString(data.preferredVendorName, 0, 140)
+        && isNonNegNumber(data.estimatedUnitPrice)
+        && isNonNegNumber(data.estimatedTotal)
+        && data.currency in ['USD', 'EUR', 'SGD', 'MYR', 'JPY']
+        && data.isUrgent is bool
+        && isBoundedString(data.notes, 0, 400)
+        && isBoundedString(data.requestedBy, 1, 120)
+        && isBoundedString(data.convertedPoId, 0, 128)
+        && isBoundedString(data.convertedPoNumber, 0, 40)
+        && data.status in ['Pending PO', 'Converted to PO', 'Cancelled']
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidPurchaseOrder(data) {
       return data.keys().hasAll(['poNumber', 'vendorId', 'vendorName', 'linkedWoId', 'linkedWoNumber', 'materialDesc', 'quantity', 'unitPrice', 'totalAmount', 'expectedDate', 'status', 'ownerId', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['poNumber', 'vendorId', 'vendorName', 'linkedWoId', 'linkedWoNumber', 'materialDesc', 'quantity', 'unitPrice', 'totalAmount', 'expectedDate', 'status', 'companyId', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['poNumber', 'vendorId', 'vendorName', 'vendorEmail', 'linkedWoId', 'linkedWoNumber', 'linkedPrId', 'linkedPrNumber', 'materialDesc', 'quantity', 'unitPrice', 'currency', 'totalAmount', 'expectedDate', 'status', 'submittedBy', 'approvedBy', 'approvedLevel', 'approvedAt', 'rejectionReason', 'ccEmail', 'emailedTo', 'issuedAt', 'notes', 'companyId', 'ownerId', 'createdAt', 'updatedAt'])
         && (!('companyId' in data) || isBoundedString(data.companyId, 0, 128))
         && isBoundedString(data.poNumber, 1, 40)
         && isValidId(data.vendorId)
         && isBoundedString(data.vendorName, 1, 140)
+        && (!('vendorEmail' in data) || isBoundedString(data.vendorEmail, 0, 180))
         && isBoundedString(data.linkedWoId, 0, 128)
         && isBoundedString(data.linkedWoNumber, 0, 40)
+        && (!('linkedPrId' in data) || isBoundedString(data.linkedPrId, 0, 128))
+        && (!('linkedPrNumber' in data) || isBoundedString(data.linkedPrNumber, 0, 40))
         && isBoundedString(data.materialDesc, 1, 180)
         && isNonNegNumber(data.quantity) && data.quantity > 0
         && isNonNegNumber(data.unitPrice)
+        && (!('currency' in data) || data.currency in ['USD', 'EUR', 'SGD', 'MYR', 'JPY'])
         && isNonNegNumber(data.totalAmount)
         && isBoundedString(data.expectedDate, 1, 32)
-        && data.status in ['Draft', 'Issued', 'Partially Received', 'Received', 'Closed']
+        && data.status in ['Draft', 'Pending Approval', 'Approved', 'Rejected', 'Issued', 'Partially Received', 'Received', 'Closed']
+        && (!('submittedBy' in data) || isBoundedString(data.submittedBy, 0, 120))
+        && (!('approvedBy' in data) || isBoundedString(data.approvedBy, 0, 120))
+        && (!('approvedLevel' in data) || isBoundedString(data.approvedLevel, 0, 40))
+        && (!('approvedAt' in data) || isBoundedString(data.approvedAt, 0, 40))
+        && (!('rejectionReason' in data) || isBoundedString(data.rejectionReason, 0, 300))
+        && (!('ccEmail' in data) || isBoundedString(data.ccEmail, 0, 180))
+        && (!('emailedTo' in data) || isBoundedString(data.emailedTo, 0, 180))
+        && (!('issuedAt' in data) || isBoundedString(data.issuedAt, 0, 40))
+        && (!('notes' in data) || isBoundedString(data.notes, 0, 400))
         && isValidId(data.ownerId)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -558,7 +715,7 @@ service cloud.firestore {
       return data.keys().hasAll(['companyId', 'docType', 'alphaPrefix', 'prefix', 'separator', 'dateFormat', 'padding', 'nextNumber', 'suffix', 'resetPolicy', 'lastPeriod', 'enabled', 'ownerId', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['companyId', 'docType', 'alphaPrefix', 'prefix', 'separator', 'dateFormat', 'padding', 'nextNumber', 'suffix', 'resetPolicy', 'lastPeriod', 'enabled', 'ownerId', 'createdAt', 'updatedAt'])
         && isBoundedString(data.companyId, 1, 128)
-        && data.docType in ['salesOrder', 'workOrder', 'purchaseOrder', 'shipment', 'invoice', 'customer', 'vendor', 'workCenter', 'shift', 'inventory']
+        && data.docType in ['salesOrder', 'workOrder', 'purchaseRequisition', 'purchaseOrder', 'shipment', 'invoice', 'customer', 'vendor', 'workCenter', 'shift', 'inventory']
         && isBoundedString(data.alphaPrefix, 0, 12)
         && isBoundedString(data.prefix, 0, 16)
         && data.separator in ['-', '/', '_', '']
@@ -575,11 +732,12 @@ service cloud.firestore {
     }
 
     function canBumpDocumentSequence(docType) {
-      return (docType == 'salesOrder' && hasRole('sales_head'))
-        || (docType == 'workOrder' && hasRole('planning_head'))
-        || (docType == 'purchaseOrder' && hasRole('purchasing_head'))
-        || (docType == 'shipment' && hasRole('logistics_head'))
-        || (docType == 'invoice' && hasRole('finance_head'))
+      return (docType == 'salesOrder' && inDepartment('Sales'))
+        || (docType == 'workOrder' && inDepartment('Planning'))
+        || (docType == 'purchaseRequisition' && inDepartment('Planning'))
+        || (docType == 'purchaseOrder' && inDepartment('Purchasing'))
+        || (docType == 'shipment' && inDepartment('Logistics'))
+        || (docType == 'invoice' && inDepartment('Finance'))
         || (docType == 'customer' && hasMasterPermission('customers'))
         || (docType == 'vendor' && hasMasterPermission('vendors'))
         || (docType == 'workCenter' && hasMasterPermission('workCenters'))
@@ -646,7 +804,16 @@ service cloud.firestore {
         && validCreateTimestamps(incoming())
         && (
           (isBootstrappedAdmin() && userId == request.auth.uid && incoming().role == 'admin' && incoming().department == 'Executive' && incoming().isActive == true && (!('authProvider' in incoming()) || incoming().authProvider == 'google'))
-          || (userId == request.auth.uid && incoming().role == 'viewer' && incoming().department == 'General' && incoming().isActive == true && (!('authProvider' in incoming()) || incoming().authProvider == 'google') && (!('masterPermissions' in incoming()) || allMasterPermissionsFalse(incoming().masterPermissions)))
+          || (
+            userId == request.auth.uid
+            && incoming().role == 'viewer'
+            && incoming().department == 'General'
+            && (!('authProvider' in incoming()) || incoming().authProvider == 'google')
+            && (!('masterPermissions' in incoming()) || allMasterPermissionsFalse(incoming().masterPermissions))
+            && incoming().companyAccessMode == 'restricted'
+            && incoming().allowedCompanyIds.size() == 0
+            && (incoming().isActive == false || !requirePreApprovalEnabled())
+          )
           || (
             userId == request.auth.uid
             && (!('authProvider' in incoming()) || incoming().authProvider == 'google')
@@ -657,6 +824,12 @@ service cloud.firestore {
             && incoming().department == get(/databases/$(database)/documents/userInvites/$(inviteDocId(request.auth.token.email))).data.department
             && incoming().masterPermissions == get(/databases/$(database)/documents/userInvites/$(inviteDocId(request.auth.token.email))).data.masterPermissions
             && incoming().isActive == get(/databases/$(database)/documents/userInvites/$(inviteDocId(request.auth.token.email))).data.isActive
+            && (!('isDepartmentHead' in get(/databases/$(database)/documents/userInvites/$(inviteDocId(request.auth.token.email))).data) || incoming().isDepartmentHead == get(/databases/$(database)/documents/userInvites/$(inviteDocId(request.auth.token.email))).data.isDepartmentHead)
+            && (!('approvalLevel' in get(/databases/$(database)/documents/userInvites/$(inviteDocId(request.auth.token.email))).data) || incoming().approvalLevel == get(/databases/$(database)/documents/userInvites/$(inviteDocId(request.auth.token.email))).data.approvalLevel)
+            && (!('approvalLimit' in get(/databases/$(database)/documents/userInvites/$(inviteDocId(request.auth.token.email))).data) || incoming().approvalLimit == get(/databases/$(database)/documents/userInvites/$(inviteDocId(request.auth.token.email))).data.approvalLimit)
+            && (!('unlimitedApproval' in get(/databases/$(database)/documents/userInvites/$(inviteDocId(request.auth.token.email))).data) || incoming().unlimitedApproval == get(/databases/$(database)/documents/userInvites/$(inviteDocId(request.auth.token.email))).data.unlimitedApproval)
+            && (!('companyAccessMode' in get(/databases/$(database)/documents/userInvites/$(inviteDocId(request.auth.token.email))).data) || incoming().companyAccessMode == get(/databases/$(database)/documents/userInvites/$(inviteDocId(request.auth.token.email))).data.companyAccessMode)
+            && (!('allowedCompanyIds' in get(/databases/$(database)/documents/userInvites/$(inviteDocId(request.auth.token.email))).data) || incoming().allowedCompanyIds == get(/databases/$(database)/documents/userInvites/$(inviteDocId(request.auth.token.email))).data.allowedCompanyIds)
           )
           || isAdmin()
         );
@@ -668,8 +841,8 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'department', 'isDepartmentHead', 'isActive', 'masterPermissions', 'updatedAt']))
-          || (request.auth.uid == userId && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'department', 'isDepartmentHead', 'approvalLevel', 'approvalLimit', 'unlimitedApproval', 'isActive', 'masterPermissions', 'companyAccessMode', 'allowedCompanyIds', 'updatedAt']))
+          || (request.auth.uid == userId && isActiveUser() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
         );
       allow delete: if isAdmin() && isValidId(userId);
     }
@@ -702,7 +875,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && validUpdateTimestamp(incoming())
         && (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'department', 'isDepartmentHead', 'masterPermissions', 'isActive', 'status', 'updatedAt']))
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'department', 'isDepartmentHead', 'approvalLevel', 'approvalLimit', 'unlimitedApproval', 'masterPermissions', 'companyAccessMode', 'allowedCompanyIds', 'isActive', 'status', 'updatedAt']))
           || (
             inviteId == inviteDocId(request.auth.token.email)
             && existing().status == 'Pending Sign-In'
@@ -714,28 +887,44 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(inviteId);
     }
 
-    // 5b. Immutable Master Data Audit Log
+    // 5b. Immutable Master Data & Security Audit Log
     match /auditLogs/{logId} {
-      allow get: if isValidId(logId) && (isAdmin() || hasAnyMasterPermission());
-      allow list: if isAdmin() || hasAnyMasterPermission();
+      allow get: if isValidId(logId) && (isAdmin() || (hasAnyMasterPermission() && !auditLogsRestrictedToAdmins()));
+      allow list: if isAdmin() || (hasAnyMasterPermission() && !auditLogsRestrictedToAdmins());
       allow create: if isSignedIn()
         && isProvisionedLocalOrVerified()
         && isValidId(logId)
         && isValidAuditLog(incoming())
         && incoming().actorUid == request.auth.uid
         && incoming().createdAt == request.time
-        && (isAdmin() || hasAnyMasterPermission());
+        && (isAdmin() || hasAnyMasterPermission() || (isActiveUser() && incoming().entityType in ['purchaseRequisitions', 'purchaseOrders']));
       allow update, delete: if false;
+    }
+
+    // 5c. Workspace-Wide Security Settings (Admin managed)
+    match /securitySettings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'global' && (isAdmin() || isActiveUser());
+      allow list: if isAdmin();
+      allow create, update: if isSignedIn()
+        && isVerified()
+        && isAdmin()
+        && isValidId(settingId)
+        && settingId == 'global'
+        && isValidSecuritySettings(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && validUpdateTimestamp(incoming());
+      allow delete: if false;
     }
 
     // 6. Sales Master Data: Customers (per-user toggle + approval workflow)
     match /customers/{customerId} {
-      allow get: if isActiveUser() && isValidId(customerId);
-      allow list: if isActiveUser();
+      allow get: if isValidId(customerId) && canAccessRecordData(existing());
+      allow list: if canAccessRecordData(existing());
       allow create: if isSignedIn()
         && isProvisionedLocalOrVerified()
         && isValidId(customerId)
         && isValidCustomer(incoming())
+        && canAccessRecordData(incoming())
         && incoming().ownerId == request.auth.uid
         && validCreateTimestamps(incoming())
         && (
@@ -750,6 +939,7 @@ service cloud.firestore {
         && isProvisionedLocalOrVerified()
         && isValidId(customerId)
         && isValidCustomer(incoming())
+        && canAccessRecordData(existing())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && validUpdateTimestamp(incoming())
@@ -757,17 +947,18 @@ service cloud.firestore {
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'companyName', 'contactPerson', 'email', 'phone', 'city', 'paymentTerms', 'creditLimit', 'currency', 'divisionFocus', 'status', 'approvalStatus', 'approvedBy', 'updatedAt']))
           || (hasMasterPermission('customers') && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'companyName', 'contactPerson', 'email', 'phone', 'city', 'paymentTerms', 'creditLimit', 'currency', 'divisionFocus', 'status', 'updatedAt']))
         );
-      allow delete: if isValidId(customerId) && (isAdmin() || hasMasterPermission('customers'));
+      allow delete: if isValidId(customerId) && canAccessRecordData(existing()) && (isAdmin() || hasMasterPermission('customers'));
     }
 
     // 7. Purchasing Master Data: Vendors (per-user toggle + approval workflow)
     match /vendors/{vendorId} {
-      allow get: if isActiveUser() && isValidId(vendorId);
-      allow list: if isActiveUser();
+      allow get: if isValidId(vendorId) && canAccessRecordData(existing());
+      allow list: if canAccessRecordData(existing());
       allow create: if isSignedIn()
         && isProvisionedLocalOrVerified()
         && isValidId(vendorId)
         && isValidVendor(incoming())
+        && canAccessRecordData(incoming())
         && incoming().ownerId == request.auth.uid
         && validCreateTimestamps(incoming())
         && (
@@ -782,6 +973,7 @@ service cloud.firestore {
         && isProvisionedLocalOrVerified()
         && isValidId(vendorId)
         && isValidVendor(incoming())
+        && canAccessRecordData(existing())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && validUpdateTimestamp(incoming())
@@ -789,41 +981,45 @@ service cloud.firestore {
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'companyName', 'category', 'contactPerson', 'email', 'phone', 'paymentTerms', 'leadTimeDays', 'rating', 'status', 'approvalStatus', 'approvedBy', 'updatedAt']))
           || (hasMasterPermission('vendors') && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'companyName', 'category', 'contactPerson', 'email', 'phone', 'paymentTerms', 'leadTimeDays', 'rating', 'status', 'updatedAt']))
         );
-      allow delete: if isValidId(vendorId) && (isAdmin() || hasMasterPermission('vendors'));
+      allow delete: if isValidId(vendorId) && canAccessRecordData(existing()) && (isAdmin() || hasMasterPermission('vendors'));
     }
 
     // 7b. Purchasing Raw Material Sourcing & Supplier Prices (authorized via vendors toggle)
     match /materialPrices/{priceId} {
-      allow get: if isActiveUser() && isValidId(priceId);
-      allow list: if isActiveUser();
+      allow get: if isValidId(priceId) && canAccessRecordData(existing());
+      allow list: if canAccessRecordData(existing());
       allow create: if isSignedIn()
         && isProvisionedLocalOrVerified()
         && isValidId(priceId)
         && isValidMaterialPrice(incoming())
+        && canAccessRecordData(incoming())
         && incoming().ownerId == request.auth.uid
         && validCreateTimestamps(incoming())
         && (isAdmin() || hasMasterPermission('vendors'))
-        && exists(/databases/$(database)/documents/vendors/$(incoming().vendorId));
+        && exists(/databases/$(database)/documents/vendors/$(incoming().vendorId))
+        && matchesParentCompany(get(/databases/$(database)/documents/vendors/$(incoming().vendorId)).data, incoming());
       allow update: if isSignedIn()
         && isProvisionedLocalOrVerified()
         && isValidId(priceId)
         && isValidMaterialPrice(incoming())
+        && canAccessRecordData(existing())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && validUpdateTimestamp(incoming())
         && incoming().diff(existing()).affectedKeys().hasOnly(['materialCode', 'materialName', 'category', 'uom', 'vendorId', 'vendorName', 'quoteRef', 'unitPrice', 'previousPrice', 'currency', 'moq', 'leadTimeDays', 'validUntil', 'isPreferred', 'status', 'notes', 'updatedAt'])
         && (isAdmin() || hasMasterPermission('vendors'));
-      allow delete: if isValidId(priceId) && (isAdmin() || hasMasterPermission('vendors'));
+      allow delete: if isValidId(priceId) && canAccessRecordData(existing()) && (isAdmin() || hasMasterPermission('vendors'));
     }
 
     // 8. Engineering Master Data: Items & BOMs
     match /boms/{bomId} {
-      allow get: if isActiveUser() && isValidId(bomId);
-      allow list: if isActiveUser();
+      allow get: if isValidId(bomId) && canAccessRecordData(existing());
+      allow list: if canAccessRecordData(existing());
       allow create: if isSignedIn()
         && isProvisionedLocalOrVerified()
         && isValidId(bomId)
         && isValidBOM(incoming())
+        && canAccessRecordData(incoming())
         && incoming().ownerId == request.auth.uid
         && validCreateTimestamps(incoming())
         && (isAdmin() || hasMasterPermission('boms'));
@@ -831,22 +1027,24 @@ service cloud.firestore {
         && isProvisionedLocalOrVerified()
         && isValidId(bomId)
         && isValidBOM(incoming())
+        && canAccessRecordData(existing())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && validUpdateTimestamp(incoming())
         && incoming().diff(existing()).affectedKeys().hasOnly(['itemCode', 'partName', 'itemType', 'division', 'material', 'revision', 'drawingRef', 'routingSteps', 'components', 'routingOperations', 'unitCost', 'sellingPrice', 'leadTimeDays', 'componentsCount', 'status', 'updatedAt'])
         && (isAdmin() || hasMasterPermission('boms'));
-      allow delete: if isValidId(bomId) && (isAdmin() || hasMasterPermission('boms'));
+      allow delete: if isValidId(bomId) && canAccessRecordData(existing()) && (isAdmin() || hasMasterPermission('boms'));
     }
 
     // 9. Planning Master Data: Work Centers
     match /workCenters/{centerId} {
-      allow get: if isActiveUser() && isValidId(centerId);
-      allow list: if isActiveUser();
+      allow get: if isValidId(centerId) && canAccessRecordData(existing());
+      allow list: if canAccessRecordData(existing());
       allow create: if isSignedIn()
         && isProvisionedLocalOrVerified()
         && isValidId(centerId)
         && isValidWorkCenter(incoming())
+        && canAccessRecordData(incoming())
         && incoming().ownerId == request.auth.uid
         && validCreateTimestamps(incoming())
         && (isAdmin() || hasMasterPermission('workCenters'));
@@ -854,22 +1052,24 @@ service cloud.firestore {
         && isProvisionedLocalOrVerified()
         && isValidId(centerId)
         && isValidWorkCenter(incoming())
+        && canAccessRecordData(existing())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && validUpdateTimestamp(incoming())
         && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'division', 'machineType', 'hourlyRate', 'dailyCapacityHrs', 'status', 'updatedAt'])
         && (isAdmin() || hasMasterPermission('workCenters'));
-      allow delete: if isValidId(centerId) && (isAdmin() || hasMasterPermission('workCenters'));
+      allow delete: if isValidId(centerId) && canAccessRecordData(existing()) && (isAdmin() || hasMasterPermission('workCenters'));
     }
 
     // 10. Production Master Data: Shifts
     match /shifts/{shiftId} {
-      allow get: if isActiveUser() && isValidId(shiftId);
-      allow list: if isActiveUser();
+      allow get: if isValidId(shiftId) && canAccessRecordData(existing());
+      allow list: if canAccessRecordData(existing());
       allow create: if isSignedIn()
         && isProvisionedLocalOrVerified()
         && isValidId(shiftId)
         && isValidShift(incoming())
+        && canAccessRecordData(incoming())
         && incoming().ownerId == request.auth.uid
         && validCreateTimestamps(incoming())
         && (isAdmin() || hasMasterPermission('shifts'));
@@ -877,22 +1077,24 @@ service cloud.firestore {
         && isProvisionedLocalOrVerified()
         && isValidId(shiftId)
         && isValidShift(incoming())
+        && canAccessRecordData(existing())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && validUpdateTimestamp(incoming())
         && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'division', 'supervisor', 'startTime', 'endTime', 'targetOee', 'headcount', 'status', 'updatedAt'])
         && (isAdmin() || hasMasterPermission('shifts'));
-      allow delete: if isValidId(shiftId) && (isAdmin() || hasMasterPermission('shifts'));
+      allow delete: if isValidId(shiftId) && canAccessRecordData(existing()) && (isAdmin() || hasMasterPermission('shifts'));
     }
 
     // 11. Logistics Master Data: Warehouse Inventory
     match /inventory/{itemId} {
-      allow get: if isActiveUser() && isValidId(itemId);
-      allow list: if isActiveUser();
+      allow get: if isValidId(itemId) && canAccessRecordData(existing());
+      allow list: if canAccessRecordData(existing());
       allow create: if isSignedIn()
         && isProvisionedLocalOrVerified()
         && isValidId(itemId)
         && isValidInventory(incoming())
+        && canAccessRecordData(incoming())
         && incoming().ownerId == request.auth.uid
         && validCreateTimestamps(incoming())
         && (isAdmin() || hasMasterPermission('inventory'));
@@ -900,25 +1102,27 @@ service cloud.firestore {
         && isProvisionedLocalOrVerified()
         && isValidId(itemId)
         && isValidInventory(incoming())
+        && canAccessRecordData(existing())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && validUpdateTimestamp(incoming())
         && (
           ((isAdmin() || hasMasterPermission('inventory')) && incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'itemName', 'category', 'warehouseBin', 'division', 'onHandQty', 'reservedQty', 'reorderPoint', 'unitCost', 'uom', 'status', 'updatedAt']))
-          || (hasRole('purchasing_head') && incoming().diff(existing()).affectedKeys().hasOnly(['onHandQty', 'status', 'unitCost', 'updatedAt']))
+          || (inDepartment('Purchasing') && incoming().diff(existing()).affectedKeys().hasOnly(['onHandQty', 'status', 'unitCost', 'updatedAt']))
           || (hasMasterPermission('vendors') && incoming().diff(existing()).affectedKeys().hasOnly(['unitCost', 'updatedAt']))
         );
-      allow delete: if isValidId(itemId) && (isAdmin() || hasMasterPermission('inventory'));
+      allow delete: if isValidId(itemId) && canAccessRecordData(existing()) && (isAdmin() || hasMasterPermission('inventory'));
     }
 
     // 12. Finance Master Data: Terms & Tax Codes
     match /financeTerms/{termId} {
-      allow get: if isActiveUser() && isValidId(termId);
-      allow list: if isActiveUser();
+      allow get: if isValidId(termId) && canAccessRecordData(existing());
+      allow list: if canAccessRecordData(existing());
       allow create: if isSignedIn()
         && isProvisionedLocalOrVerified()
         && isValidId(termId)
         && isValidFinanceTerm(incoming())
+        && canAccessRecordData(incoming())
         && incoming().ownerId == request.auth.uid
         && validCreateTimestamps(incoming())
         && (isAdmin() || hasMasterPermission('financeTerms'));
@@ -926,30 +1130,34 @@ service cloud.firestore {
         && isProvisionedLocalOrVerified()
         && isValidId(termId)
         && isValidFinanceTerm(incoming())
+        && canAccessRecordData(existing())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && validUpdateTimestamp(incoming())
         && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'termType', 'netDays', 'ratePct', 'glAccount', 'status', 'updatedAt'])
         && (isAdmin() || hasMasterPermission('financeTerms'));
-      allow delete: if isValidId(termId) && (isAdmin() || hasMasterPermission('financeTerms'));
+      allow delete: if isValidId(termId) && canAccessRecordData(existing()) && (isAdmin() || hasMasterPermission('financeTerms'));
     }
 
-    // 13. Order-to-Cash: Sales Orders
+    // 13. Order-to-Cash: Sales Orders (department staff can transact; master data stays gated)
     match /salesOrders/{soId} {
-      allow get: if isActiveUser() && isValidId(soId);
-      allow list: if isActiveUser();
+      allow get: if isValidId(soId) && canAccessRecordData(existing());
+      allow list: if canAccessRecordData(existing());
       allow create: if isSignedIn()
         && isProvisionedLocalOrVerified()
         && isValidId(soId)
         && isValidSalesOrder(incoming())
+        && canAccessRecordData(incoming())
         && incoming().ownerId == request.auth.uid
         && validCreateTimestamps(incoming())
-        && (isAdmin() || hasRole('sales_head'))
-        && exists(/databases/$(database)/documents/customers/$(incoming().customerId));
+        && (isAdmin() || inDepartment('Sales'))
+        && exists(/databases/$(database)/documents/customers/$(incoming().customerId))
+        && matchesParentCompany(get(/databases/$(database)/documents/customers/$(incoming().customerId)).data, incoming());
       allow update: if isSignedIn()
         && isProvisionedLocalOrVerified()
         && isValidId(soId)
         && isValidSalesOrder(incoming())
+        && canAccessRecordData(existing())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && validUpdateTimestamp(incoming())
@@ -958,34 +1166,36 @@ service cloud.firestore {
           || (
             !(existing().status in ['Paid', 'Cancelled'])
             && (
-              (hasRole('sales_head') && incoming().status in ['Quote', 'Confirmed', 'Cancelled'] && incoming().diff(existing()).affectedKeys().hasOnly(['customerId', 'customerName', 'itemCode', 'partName', 'division', 'quantity', 'unitPrice', 'currency', 'totalAmount', 'deliveryDate', 'notes', 'status', 'updatedAt']))
-              || (hasRole('planning_head') && incoming().status == 'Planned' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
-              || (hasRole('production_head') && incoming().status in ['In Production', 'Ready to Ship'] && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
-              || (hasRole('logistics_head') && incoming().status == 'Shipped' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
-              || (hasRole('finance_head') && incoming().status in ['Invoiced', 'Paid'] && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+              (inDepartment('Sales') && incoming().status in ['Quote', 'Confirmed', 'Cancelled'] && incoming().diff(existing()).affectedKeys().hasOnly(['customerId', 'customerName', 'itemCode', 'partName', 'division', 'quantity', 'unitPrice', 'currency', 'totalAmount', 'deliveryDate', 'notes', 'leadTimeAlert', 'leadTimeAlertRemark', 'leadTimeAcknowledged', 'status', 'updatedAt']))
+              || (inDepartment('Planning') && incoming().status == 'Planned' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+              || (inDepartment('Production') && incoming().status in ['In Production', 'Ready to Ship'] && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+              || (inDepartment('Logistics') && incoming().status == 'Shipped' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+              || (inDepartment('Finance') && incoming().status in ['Invoiced', 'Paid'] && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
             )
           )
         );
-      allow delete: if isValidId(soId) && (
-        isAdmin() || (hasRole('sales_head') && existing().status in ['Quote', 'Cancelled'])
+      allow delete: if isValidId(soId) && canAccessRecordData(existing()) && (
+        isAdmin() || (inDepartment('Sales') && existing().status in ['Quote', 'Cancelled'])
       );
     }
 
     // 14. Planning & Production: Work Orders
     match /workOrders/{woId} {
-      allow get: if isActiveUser() && isValidId(woId);
-      allow list: if isActiveUser();
+      allow get: if isValidId(woId) && canAccessRecordData(existing());
+      allow list: if canAccessRecordData(existing());
       allow create: if isSignedIn()
         && isProvisionedLocalOrVerified()
         && isValidId(woId)
         && isValidWorkOrder(incoming())
+        && canAccessRecordData(incoming())
         && incoming().ownerId == request.auth.uid
         && validCreateTimestamps(incoming())
-        && (isAdmin() || hasRole('planning_head'));
+        && (isAdmin() || inDepartment('Planning'));
       allow update: if isSignedIn()
         && isProvisionedLocalOrVerified()
         && isValidId(woId)
         && isValidWorkOrder(incoming())
+        && canAccessRecordData(existing())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && validUpdateTimestamp(incoming())
@@ -994,32 +1204,86 @@ service cloud.firestore {
           || (
             existing().status != 'Completed'
             && (
-              (hasRole('planning_head') && incoming().diff(existing()).affectedKeys().hasOnly(['workCenter', 'quantity', 'dueDate', 'priority', 'materialReady', 'assignedLead', 'status', 'updatedAt']))
-              || (hasRole('production_head') && incoming().diff(existing()).affectedKeys().hasOnly(['completedQty', 'scrapQty', 'status', 'assignedLead', 'materialReady', 'updatedAt']))
+              (inDepartment('Planning') && incoming().diff(existing()).affectedKeys().hasOnly(['workCenter', 'quantity', 'dueDate', 'priority', 'materialReady', 'assignedLead', 'remarks', 'leadTimeAlert', 'status', 'updatedAt']))
+              || (inDepartment('Production') && incoming().diff(existing()).affectedKeys().hasOnly(['completedQty', 'scrapQty', 'status', 'assignedLead', 'materialReady', 'updatedAt']))
             )
           )
         );
-      allow delete: if isValidId(woId) && (
-        isAdmin() || (hasRole('planning_head') && existing().status == 'Draft')
+      allow delete: if isValidId(woId) && canAccessRecordData(existing()) && (
+        isAdmin() || (inDepartment('Planning') && existing().status == 'Draft')
       );
     }
 
-    // 15. Purchasing: Purchase Orders
+    // 14b. Planning -> Purchasing: Purchase Requisitions (PR)
+    match /purchaseRequisitions/{prId} {
+      allow get: if isValidId(prId) && canAccessRecordData(existing());
+      allow list: if canAccessRecordData(existing());
+      allow create: if isSignedIn()
+        && isProvisionedLocalOrVerified()
+        && isValidId(prId)
+        && isValidPurchaseRequisition(incoming())
+        && canAccessRecordData(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'Pending PO'
+        && validCreateTimestamps(incoming())
+        && (isAdmin() || inDepartment('Planning'));
+      allow update: if isSignedIn()
+        && isProvisionedLocalOrVerified()
+        && isValidId(prId)
+        && isValidPurchaseRequisition(incoming())
+        && canAccessRecordData(existing())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && validUpdateTimestamp(incoming())
+        && (
+          isAdmin()
+          || (
+            existing().status == 'Pending PO'
+            && inDepartment('Planning')
+            && incoming().status in ['Pending PO', 'Cancelled']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['suggestedOrderQty', 'requiredDate', 'leadTimeDays', 'suggestedOrderByDate', 'preferredVendorId', 'preferredVendorName', 'estimatedUnitPrice', 'estimatedTotal', 'currency', 'isUrgent', 'status', 'notes', 'updatedAt'])
+          )
+          || (
+            existing().status == 'Pending PO'
+            && inDepartment('Purchasing')
+            && incoming().status == 'Converted to PO'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'convertedPoId', 'convertedPoNumber', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(prId) && canAccessRecordData(existing()) && (
+        isAdmin() || (inDepartment('Planning') && existing().status == 'Pending PO')
+      );
+    }
+
+    // 15. Purchasing: Purchase Orders (with value-level approval & dispatch)
     match /purchaseOrders/{poId} {
-      allow get: if isActiveUser() && isValidId(poId);
-      allow list: if isActiveUser();
+      allow get: if isValidId(poId) && canAccessRecordData(existing());
+      allow list: if canAccessRecordData(existing());
       allow create: if isSignedIn()
         && isProvisionedLocalOrVerified()
         && isValidId(poId)
         && isValidPurchaseOrder(incoming())
+        && canAccessRecordData(incoming())
         && incoming().ownerId == request.auth.uid
         && validCreateTimestamps(incoming())
-        && (isAdmin() || hasRole('purchasing_head'))
-        && exists(/databases/$(database)/documents/vendors/$(incoming().vendorId));
+        && (
+          isAdmin()
+          || (
+            inDepartment('Purchasing')
+            && (
+              incoming().status in ['Draft', 'Pending Approval']
+              || (!poApprovalRequired() && incoming().status in ['Approved', 'Issued'])
+              || (incoming().status == 'Approved' && canApprovePoAmount(incoming().totalAmount))
+            )
+          )
+        )
+        && exists(/databases/$(database)/documents/vendors/$(incoming().vendorId))
+        && matchesParentCompany(get(/databases/$(database)/documents/vendors/$(incoming().vendorId)).data, incoming());
       allow update: if isSignedIn()
         && isProvisionedLocalOrVerified()
         && isValidId(poId)
         && isValidPurchaseOrder(incoming())
+        && canAccessRecordData(existing())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && validUpdateTimestamp(incoming())
@@ -1028,32 +1292,61 @@ service cloud.firestore {
           || (
             existing().status != 'Closed'
             && (
-              (hasRole('purchasing_head') && incoming().diff(existing()).affectedKeys().hasOnly(['vendorId', 'vendorName', 'linkedWoId', 'linkedWoNumber', 'materialDesc', 'quantity', 'unitPrice', 'totalAmount', 'expectedDate', 'status', 'updatedAt']))
-              || (hasRole('logistics_head') && incoming().status in ['Partially Received', 'Received'] && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+              (
+                existing().status in ['Draft', 'Rejected', 'Pending Approval']
+                && inDepartment('Purchasing')
+                && (
+                  incoming().status in ['Draft', 'Pending Approval']
+                  || (!poApprovalRequired() && incoming().status in ['Approved', 'Issued'])
+                )
+                && incoming().diff(existing()).affectedKeys().hasOnly(['vendorId', 'vendorName', 'vendorEmail', 'linkedWoId', 'linkedWoNumber', 'linkedPrId', 'linkedPrNumber', 'materialDesc', 'quantity', 'unitPrice', 'currency', 'totalAmount', 'expectedDate', 'status', 'submittedBy', 'rejectionReason', 'notes', 'updatedAt'])
+              )
+              || (
+                existing().status == 'Pending Approval'
+                && incoming().status in ['Approved', 'Rejected']
+                && incoming().totalAmount == existing().totalAmount
+                && canApprovePoAmount(existing().totalAmount)
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedBy', 'approvedLevel', 'approvedAt', 'rejectionReason', 'updatedAt'])
+              )
+              || (
+                existing().status in ['Approved', 'Issued']
+                && inDepartment('Purchasing')
+                && incoming().status in ['Approved', 'Issued']
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'ccEmail', 'emailedTo', 'issuedAt', 'updatedAt'])
+              )
+              || (
+                existing().status in ['Issued', 'Partially Received']
+                && inDepartment('Logistics')
+                && incoming().status in ['Partially Received', 'Received']
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+              )
             )
           )
         );
-      allow delete: if isValidId(poId) && (
-        isAdmin() || (hasRole('purchasing_head') && existing().status == 'Draft')
+      allow delete: if isValidId(poId) && canAccessRecordData(existing()) && (
+        isAdmin() || (inDepartment('Purchasing') && existing().status in ['Draft', 'Rejected'])
       );
     }
 
     // 16. Logistics: Shipments / Delivery Orders
     match /shipments/{shipmentId} {
-      allow get: if isActiveUser() && isValidId(shipmentId);
-      allow list: if isActiveUser();
+      allow get: if isValidId(shipmentId) && canAccessRecordData(existing());
+      allow list: if canAccessRecordData(existing());
       allow create: if isSignedIn()
         && isProvisionedLocalOrVerified()
         && isValidId(shipmentId)
         && isValidShipment(incoming())
+        && canAccessRecordData(incoming())
         && incoming().ownerId == request.auth.uid
         && validCreateTimestamps(incoming())
-        && (isAdmin() || hasRole('logistics_head'))
-        && exists(/databases/$(database)/documents/salesOrders/$(incoming().salesOrderId));
+        && (isAdmin() || inDepartment('Logistics'))
+        && exists(/databases/$(database)/documents/salesOrders/$(incoming().salesOrderId))
+        && matchesParentCompany(get(/databases/$(database)/documents/salesOrders/$(incoming().salesOrderId)).data, incoming());
       allow update: if isSignedIn()
         && isProvisionedLocalOrVerified()
         && isValidId(shipmentId)
         && isValidShipment(incoming())
+        && canAccessRecordData(existing())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && validUpdateTimestamp(incoming())
@@ -1061,31 +1354,34 @@ service cloud.firestore {
           isAdmin()
           || (
             existing().status != 'Delivered'
-            && hasRole('logistics_head')
+            && inDepartment('Logistics')
             && incoming().diff(existing()).affectedKeys().hasOnly(['carrier', 'trackingRef', 'shipDate', 'status', 'updatedAt'])
           )
         );
-      allow delete: if isValidId(shipmentId) && (
-        isAdmin() || (hasRole('logistics_head') && existing().status == 'Pending Pick')
+      allow delete: if isValidId(shipmentId) && canAccessRecordData(existing()) && (
+        isAdmin() || (inDepartment('Logistics') && existing().status == 'Pending Pick')
       );
     }
 
     // 17. Finance: AR Invoices & Cash Receipts
     match /invoices/{invoiceId} {
-      allow get: if isActiveUser() && isValidId(invoiceId);
-      allow list: if isActiveUser();
+      allow get: if isValidId(invoiceId) && canAccessRecordData(existing());
+      allow list: if canAccessRecordData(existing());
       allow create: if isSignedIn()
         && isProvisionedLocalOrVerified()
         && isValidId(invoiceId)
         && isValidInvoice(incoming())
+        && canAccessRecordData(incoming())
         && incoming().ownerId == request.auth.uid
         && validCreateTimestamps(incoming())
-        && (isAdmin() || hasRole('finance_head'))
-        && exists(/databases/$(database)/documents/salesOrders/$(incoming().salesOrderId));
+        && (isAdmin() || inDepartment('Finance'))
+        && exists(/databases/$(database)/documents/salesOrders/$(incoming().salesOrderId))
+        && matchesParentCompany(get(/databases/$(database)/documents/salesOrders/$(incoming().salesOrderId)).data, incoming());
       allow update: if isSignedIn()
         && isProvisionedLocalOrVerified()
         && isValidId(invoiceId)
         && isValidInvoice(incoming())
+        && canAccessRecordData(existing())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && validUpdateTimestamp(incoming())
@@ -1093,19 +1389,19 @@ service cloud.firestore {
           isAdmin()
           || (
             existing().status != 'Paid'
-            && hasRole('finance_head')
+            && inDepartment('Finance')
             && incoming().diff(existing()).affectedKeys().hasOnly(['dueDate', 'subtotal', 'taxAmount', 'totalAmount', 'paidAmount', 'status', 'updatedAt'])
           )
         );
-      allow delete: if isValidId(invoiceId) && (
-        isAdmin() || (hasRole('finance_head') && existing().status == 'Draft')
+      allow delete: if isValidId(invoiceId) && canAccessRecordData(existing()) && (
+        isAdmin() || (inDepartment('Finance') && existing().status == 'Draft')
       );
     }
 
     // 17b. Multi-Company Registry (Admin managed, enable/disable & per-module feature switches)
     match /companies/{companyId} {
-      allow get: if isActiveUser() && isValidId(companyId);
-      allow list: if isActiveUser();
+      allow get: if isValidId(companyId) && hasCompanyAccess(companyId);
+      allow list: if isAdmin() || (isActiveUser() && (!('companyAccessMode' in userProfile()) || userProfile().companyAccessMode == 'all'));
       allow create: if isSignedIn()
         && isVerified()
         && isValidId(companyId)
@@ -1127,8 +1423,8 @@ service cloud.firestore {
 
     // 17c. Auto-Running Document Numbering Sequences (Admin configures; authorized creators atomically bump +1)
     match /documentSequences/{seqId} {
-      allow get: if isActiveUser() && isValidId(seqId);
-      allow list: if isActiveUser();
+      allow get: if isValidId(seqId) && hasCompanyAccess(existing().companyId);
+      allow list: if hasCompanyAccess(existing().companyId);
       allow create: if isSignedIn()
         && isVerified()
         && isValidId(seqId)
@@ -1152,6 +1448,7 @@ service cloud.firestore {
           )
           || (
             existing().enabled == true
+            && hasCompanyAccess(existing().companyId)
             && canBumpDocumentSequence(existing().docType)
             && incoming().diff(existing()).affectedKeys().hasOnly(['nextNumber', 'lastPeriod', 'updatedAt'])
             && (
@@ -1165,19 +1462,21 @@ service cloud.firestore {
 
     // 17d. Malaysian Customs (JKDM) & LMW Declarations
     match /customsDeclarations/{declId} {
-      allow get: if isActiveUser() && isValidId(declId);
-      allow list: if isActiveUser();
+      allow get: if isValidId(declId) && canAccessRecordData(existing());
+      allow list: if canAccessRecordData(existing());
       allow create: if isSignedIn()
         && isProvisionedLocalOrVerified()
         && isValidId(declId)
         && isValidCustomsDeclaration(incoming())
+        && canAccessRecordData(incoming())
         && incoming().ownerId == request.auth.uid
         && validCreateTimestamps(incoming())
-        && (isAdmin() || hasRole('logistics_head'));
+        && (isAdmin() || inDepartment('Logistics'));
       allow update: if isSignedIn()
         && isProvisionedLocalOrVerified()
         && isValidId(declId)
         && isValidCustomsDeclaration(incoming())
+        && canAccessRecordData(existing())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && validUpdateTimestamp(incoming())
@@ -1185,12 +1484,12 @@ service cloud.firestore {
           isAdmin()
           || (
             existing().status != 'Cleared'
-            && hasRole('logistics_head')
+            && inDepartment('Logistics')
             && incoming().diff(existing()).affectedKeys().hasOnly(['formType', 'formNo', 'declarationDate', 'referenceNo', 'partyName', 'country', 'customsStation', 'lmwLicenseNo', 'hsCode', 'itemCode', 'description', 'quantity', 'uom', 'netWeightKg', 'currency', 'declaredValue', 'exchangeRateToMyr', 'myrValue', 'dutyRatePct', 'sstRatePct', 'taxExemptedMyr', 'status', 'notes', 'updatedAt'])
           )
         );
-      allow delete: if isValidId(declId) && (
-        isAdmin() || (hasRole('logistics_head') && existing().status == 'Draft')
+      allow delete: if isValidId(declId) && canAccessRecordData(existing()) && (
+        isAdmin() || (inDepartment('Logistics') && existing().status == 'Draft')
       );
     }
 

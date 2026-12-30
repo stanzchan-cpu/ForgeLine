@@ -37,12 +37,20 @@
           ]
         },
         "isDepartmentHead": { "type": "boolean" },
+        "approvalLevel": { "type": "string", "maxLength": 40 },
+        "approvalLimit": { "type": "number" },
+        "unlimitedApproval": { "type": "boolean" },
         "isActive": { "type": "boolean" },
         "authProvider": { "type": "string", "enum": ["google", "password"] },
         "username": { "type": "string", "maxLength": 64 },
         "masterPermissions": {
           "type": "object",
           "description": "Per-user toggle flags granting create/edit/delete access to each static master registry."
+        },
+        "companyAccessMode": { "type": "string", "enum": ["all", "restricted"] },
+        "allowedCompanyIds": {
+          "type": "array",
+          "description": "Explicit list of company IDs this user can view and modify when companyAccessMode is restricted (max 50)."
         },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -56,7 +64,7 @@
       "properties": {
         "entityType": {
           "type": "string",
-          "enum": ["customers", "vendors", "boms", "workCenters", "shifts", "inventory", "financeTerms", "materialPrices", "users", "companies", "documentSequences", "customsDeclarations"]
+          "enum": ["customers", "vendors", "boms", "workCenters", "shifts", "inventory", "financeTerms", "materialPrices", "purchaseRequisitions", "purchaseOrders", "users", "companies", "documentSequences", "customsDeclarations", "securitySettings"]
         },
         "recordId": { "type": "string", "maxLength": 128 },
         "recordLabel": { "type": "string", "maxLength": 180 },
@@ -71,6 +79,7 @@
         "changedFields": { "type": "array" },
         "beforeData": { "type": "object" },
         "afterData": { "type": "object" },
+        "companyId": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["entityType", "recordId", "recordLabel", "action", "actorUid", "actorName", "actorRole", "summary", "changedFields", "beforeData", "afterData", "createdAt"]
@@ -297,6 +306,9 @@
         "totalAmount": { "type": "number" },
         "deliveryDate": { "type": "string", "maxLength": 32 },
         "notes": { "type": "string", "maxLength": 400 },
+        "leadTimeAlert": { "type": "boolean" },
+        "leadTimeAlertRemark": { "type": "string", "maxLength": 400 },
+        "leadTimeAcknowledged": { "type": "boolean" },
         "status": {
           "type": "string",
           "enum": ["Quote", "Confirmed", "Planned", "In Production", "Ready to Ship", "Shipped", "Invoiced", "Paid", "Cancelled"]
@@ -330,6 +342,8 @@
         "priority": { "type": "string", "enum": ["Standard", "High", "Urgent"] },
         "materialReady": { "type": "boolean" },
         "assignedLead": { "type": "string", "maxLength": 100 },
+        "remarks": { "type": "string", "maxLength": 500 },
+        "leadTimeAlert": { "type": "boolean" },
         "status": {
           "type": "string",
           "enum": ["Draft", "Released", "In Production", "QA Inspection", "Completed", "On Hold"]
@@ -340,25 +354,78 @@
       },
       "required": ["woNumber", "salesOrderId", "salesOrderNumber", "customerName", "itemCode", "partName", "division", "workCenter", "quantity", "completedQty", "scrapQty", "dueDate", "priority", "materialReady", "assignedLead", "status", "ownerId", "createdAt", "updatedAt"]
     },
+    "PurchaseRequisition": {
+      "title": "PurchaseRequisition",
+      "description": "Planner-raised material purchase requisition calculated backward from Work Order required date and lead time.",
+      "type": "object",
+      "properties": {
+        "prNumber": { "type": "string", "maxLength": 40 },
+        "linkedWoId": { "type": "string", "maxLength": 128 },
+        "linkedWoNumber": { "type": "string", "maxLength": 40 },
+        "salesOrderNumber": { "type": "string", "maxLength": 40 },
+        "itemCode": { "type": "string", "maxLength": 40 },
+        "materialName": { "type": "string", "maxLength": 160 },
+        "uom": { "type": "string", "maxLength": 16 },
+        "requiredQty": { "type": "number" },
+        "suggestedOrderQty": { "type": "number" },
+        "shortageQty": { "type": "number" },
+        "requiredDate": { "type": "string", "maxLength": 32 },
+        "suggestedOrderByDate": { "type": "string", "maxLength": 32 },
+        "leadTimeDays": { "type": "number" },
+        "preferredVendorId": { "type": "string", "maxLength": 128 },
+        "preferredVendorName": { "type": "string", "maxLength": 140 },
+        "estimatedUnitPrice": { "type": "number" },
+        "estimatedTotal": { "type": "number" },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "SGD", "MYR", "JPY"] },
+        "isUrgent": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "requestedBy": { "type": "string", "maxLength": 120 },
+        "convertedPoId": { "type": "string", "maxLength": 128 },
+        "convertedPoNumber": { "type": "string", "maxLength": 40 },
+        "status": {
+          "type": "string",
+          "enum": ["Pending PO", "Converted to PO", "Cancelled"]
+        },
+        "companyId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["prNumber", "linkedWoId", "linkedWoNumber", "salesOrderNumber", "itemCode", "materialName", "uom", "requiredQty", "suggestedOrderQty", "shortageQty", "requiredDate", "suggestedOrderByDate", "leadTimeDays", "preferredVendorId", "preferredVendorName", "estimatedUnitPrice", "estimatedTotal", "currency", "isUrgent", "notes", "requestedBy", "convertedPoId", "convertedPoNumber", "status", "ownerId", "createdAt", "updatedAt"]
+    },
     "PurchaseOrder": {
       "title": "PurchaseOrder",
-      "description": "Material or subcontract purchase order issued to approved vendor.",
+      "description": "Material or subcontract purchase order with value-level approval, PDF export, and supplier email dispatch.",
       "type": "object",
       "properties": {
         "poNumber": { "type": "string", "maxLength": 40 },
         "vendorId": { "type": "string", "maxLength": 128 },
         "vendorName": { "type": "string", "maxLength": 140 },
+        "vendorEmail": { "type": "string", "maxLength": 180 },
         "linkedWoId": { "type": "string", "maxLength": 128 },
         "linkedWoNumber": { "type": "string", "maxLength": 40 },
+        "linkedPrId": { "type": "string", "maxLength": 128 },
+        "linkedPrNumber": { "type": "string", "maxLength": 40 },
         "materialDesc": { "type": "string", "maxLength": 180 },
         "quantity": { "type": "number" },
         "unitPrice": { "type": "number" },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "SGD", "MYR", "JPY"] },
         "totalAmount": { "type": "number" },
         "expectedDate": { "type": "string", "maxLength": 32 },
         "status": {
           "type": "string",
-          "enum": ["Draft", "Issued", "Partially Received", "Received", "Closed"]
+          "enum": ["Draft", "Pending Approval", "Approved", "Rejected", "Issued", "Partially Received", "Received", "Closed"]
         },
+        "submittedBy": { "type": "string", "maxLength": 120 },
+        "approvedBy": { "type": "string", "maxLength": 120 },
+        "approvedLevel": { "type": "string", "maxLength": 40 },
+        "approvedAt": { "type": "string", "maxLength": 40 },
+        "rejectionReason": { "type": "string", "maxLength": 300 },
+        "ccEmail": { "type": "string", "maxLength": 180 },
+        "emailedTo": { "type": "string", "maxLength": 180 },
+        "issuedAt": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "companyId": { "type": "string", "maxLength": 128 },
         "ownerId": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -470,7 +537,12 @@
           "enum": ["Executive", "Sales", "Planning", "Purchasing", "Production", "Logistics", "Engineering", "Finance", "General"]
         },
         "isDepartmentHead": { "type": "boolean" },
+        "approvalLevel": { "type": "string", "maxLength": 40 },
+        "approvalLimit": { "type": "number" },
+        "unlimitedApproval": { "type": "boolean" },
         "masterPermissions": { "type": "object" },
+        "companyAccessMode": { "type": "string", "enum": ["all", "restricted"] },
+        "allowedCompanyIds": { "type": "array" },
         "isActive": { "type": "boolean" },
         "status": { "type": "string", "enum": ["Pending Sign-In", "Accepted"] },
         "invitedBy": { "type": "string", "maxLength": 120 },
@@ -489,7 +561,7 @@
         "companyId": { "type": "string", "maxLength": 128 },
         "docType": {
           "type": "string",
-          "enum": ["salesOrder", "workOrder", "purchaseOrder", "shipment", "invoice", "customer", "vendor", "workCenter", "shift", "inventory"]
+          "enum": ["salesOrder", "workOrder", "purchaseRequisition", "purchaseOrder", "shipment", "invoice", "customer", "vendor", "workCenter", "shift", "inventory"]
         },
         "alphaPrefix": { "type": "string", "maxLength": 12 },
         "prefix": { "type": "string", "maxLength": 16 },
@@ -541,6 +613,25 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["formType", "formNo", "declarationDate", "referenceNo", "partyName", "country", "customsStation", "lmwLicenseNo", "hsCode", "itemCode", "description", "quantity", "uom", "netWeightKg", "currency", "declaredValue", "exchangeRateToMyr", "myrValue", "dutyRatePct", "sstRatePct", "taxExemptedMyr", "status", "notes", "ownerId", "createdAt", "updatedAt"]
+    },
+    "SecuritySettings": {
+      "title": "SecuritySettings",
+      "description": "Workspace-wide security policies managed by System Admins.",
+      "type": "object",
+      "properties": {
+        "requirePreApproval": { "type": "boolean" },
+        "allowLocalLogin": { "type": "boolean" },
+        "minPasswordLength": { "type": "number" },
+        "requireStrongPassword": { "type": "boolean" },
+        "sessionIdleTimeoutMinutes": { "type": "number" },
+        "allowCsvExport": { "type": "boolean" },
+        "restrictAuditLogsToAdmins": { "type": "boolean" },
+        "poApprovalRequired": { "type": "boolean" },
+        "poInternalCcEmail": { "type": "string", "maxLength": 180 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requirePreApproval", "allowLocalLogin", "minPasswordLength", "requireStrongPassword", "sessionIdleTimeoutMinutes", "allowCsvExport", "restrictAuditLogsToAdmins", "updatedBy", "updatedAt"]
     }
   },
   "firestore": {
@@ -556,13 +647,15 @@
     "/financeTerms/{termId}": { "schema": { "$ref": "#/entities/FinanceTerm" }, "description": "Finance payment terms, tax codes, and cost centers." },
     "/salesOrders/{soId}": { "schema": { "$ref": "#/entities/SalesOrder" }, "description": "Order-to-Cash quotations and sales orders." },
     "/workOrders/{woId}": { "schema": { "$ref": "#/entities/WorkOrder" }, "description": "Planned and active shop floor work orders." },
-    "/purchaseOrders/{poId}": { "schema": { "$ref": "#/entities/PurchaseOrder" }, "description": "Material and subcontract purchase orders." },
+    "/purchaseRequisitions/{prId}": { "schema": { "$ref": "#/entities/PurchaseRequisition" }, "description": "Planner-raised raw material purchase requisitions converted to POs." },
+    "/purchaseOrders/{poId}": { "schema": { "$ref": "#/entities/PurchaseOrder" }, "description": "Material and subcontract purchase orders with level-based approval." },
     "/shipments/{shipmentId}": { "schema": { "$ref": "#/entities/Shipment" }, "description": "Outbound delivery orders and tracking." },
     "/invoices/{invoiceId}": { "schema": { "$ref": "#/entities/Invoice" }, "description": "AR invoices and cash receipts." },
     "/companies/{companyId}": { "schema": { "$ref": "#/entities/Company" }, "description": "Multi-company legal entities with enable/disable status and per-module feature switches." },
     "/documentSequences/{seqId}": { "schema": { "$ref": "#/entities/DocumentSequence" }, "description": "Per-company auto-running document and master code numbering configurations and atomic counters." },
     "/customsDeclarations/{declId}": { "schema": { "$ref": "#/entities/CustomsDeclaration" }, "description": "Malaysian JKDM import, export, transfer, and LMW declaration records." },
     "/userInvites/{inviteId}": { "schema": { "$ref": "#/entities/UserInvite" }, "description": "Pre-authorized user invitations matched by email on first sign-in." },
+    "/securitySettings/{settingId}": { "schema": { "$ref": "#/entities/SecuritySettings" }, "description": "Workspace-wide security policy settings managed by System Admins." },
     "/meta/{metaId}": { "schema": { "$ref": "#/entities/MetaFlag" }, "description": "One-time operational sentinel flags." }
   }
 }
