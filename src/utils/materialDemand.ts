@@ -200,7 +200,8 @@ export function computeMaterialDemandPrompts(params: {
         .filter(
           (po) =>
             openPoStatuses.has(po.status) &&
-            po.materialDesc.toUpperCase().includes(key),
+            ((po.itemCode && po.itemCode.trim().toUpperCase() === key) ||
+              po.materialDesc.toUpperCase().includes(key)),
         )
         .reduce((sum, po) => sum + (Number(po.quantity) || 0), 0) * 100,
     ) / 100;

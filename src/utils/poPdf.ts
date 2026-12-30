@@ -123,7 +123,11 @@ export function generatePurchaseOrderPdf(params: {
   doc.text('AMOUNT', rightX - 10, y + 17, { align: 'right' });
 
   y += 26;
-  const descLines = doc.splitTextToSize(po.materialDesc || '-', pageWidth - margin * 2 - 260);
+  const pdfMaterialLabel =
+    po.itemCode && !po.materialDesc.toUpperCase().includes(po.itemCode.toUpperCase())
+      ? `${po.itemCode} — ${po.materialDesc}`
+      : po.materialDesc || po.itemCode || '-';
+  const descLines = doc.splitTextToSize(pdfMaterialLabel, pageWidth - margin * 2 - 260);
   const rowHeight = Math.max(34, descLines.length * 14 + 16);
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(15, 23, 42);

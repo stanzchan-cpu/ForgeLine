@@ -19,6 +19,10 @@ import {
 } from '../utils/materialDemand';
 import { BomTreeExplorer } from './BomTreeExplorer';
 import {
+  findEngineeringItemByCode,
+  MaterialCodeLookupField,
+} from './MaterialCodeLookupField';
+import {
   AuditDiffModal,
   btnPrimary,
   btnSecondary,
@@ -32,7 +36,7 @@ import {
   StatusText,
 } from './ui/Primitives';
 
-export function PlanningModule() {
+export function PlanningModule({ onOpenEngineering }: { onOpenEngineering?: () => void } = {}) {
   const {
     workOrders,
     workCenters,
@@ -59,6 +63,7 @@ export function PlanningModule() {
 
   const canPlan = canManage('planning_head');
   const canEditWorkCenters = canManageMaster('workCenters');
+  const canEditBoms = canManageMaster('boms');
   const [historyTarget, setHistoryTarget] = useState<WorkCenter | null>(null);
   const [explosionWo, setExplosionWo] = useState<WorkOrder | null>(null);
   const [tab, setTab] = useState<'workOrders' | 'mrp' | 'workCenters'>('workOrders');
@@ -213,15 +218,48 @@ export function PlanningModule() {
       .sort((a, b) => a.suggestedOrderByDate.localeCompare(b.suggestedOrderByDate));
   }, [purchaseRequisitions, search]);
 
+  const matchedPrBom = useMemo(
+    () => findEngineeringItemByCode(prForm.itemCode, boms),
+    [prForm.itemCode, boms],
+  );
+
+  const openManualPr = () => {
+    const defaultReqDate = new Date();
+    defaultReqDate.setDate(defaultReqDate.getDate() + 14);
+    setPrPromptSource(null);
+    setPrForm({
+      prNumber: previewNextDocumentNumber('purchaseRequisition').number,
+      linkedWoId: '',
+      linkedWoNumber: '',
+      salesOrderNumber: '',
+      itemCode: '',
+      materialName: '',
+      uom: 'PCS',
+      requiredQty: 0,
+      shortageQty: 0,
+      suggestedOrderQty: 1,
+      requiredDate: defaultReqDate.toISOString().slice(0, 10),
+      leadTimeDays: 7,
+      preferredVendorId: '',
+      preferredVendorName: '',
+      estimatedUnitPrice: 0,
+      currency: (activeCompany?.currency || 'USD') as CompanyCurrency,
+      isUrgent: false,
+      notes: '',
+    });
+    setPrModalOpen(true);
+  };
+
   const openRaisePr = (row: MaterialDemandPromptRow) => {
+    const matched = findEngineeringItemByCode(row.itemCode, boms);
     setPrPromptSource(row);
     setPrForm({
       prNumber: previewNextDocumentNumber('purchaseRequisition').number,
       linkedWoId: row.earliestWoId,
       linkedWoNumber: row.earliestWoNumber,
       salesOrderNumber: row.earliestSoNumber,
-      itemCode: row.itemCode,
-      materialName: row.materialName,
+      itemCode: matched ? matched.itemCode : row.itemCode,
+      materialName: matched ? matched.partName : '',
       uom: row.uom,
       requiredQty: row.totalRequiredQty,
       shortageQty: row.shortageQty,
@@ -240,6 +278,14 @@ export function PlanningModule() {
 
   const savePr = async (e: React.FormEvent) => {
     e.preventDefault();
+    const verifiedBom = findEngineeringItemByCode(prForm.itemCode, boms);
+    if (!verifiedBom) {
+      notify(
+        'error',
+        `Material code "${prForm.itemCode.trim() || '(blank)'}" does not exist in Engineering Items. Ask the Engineering Admin to create it first.`,
+      );
+      return;
+    }
     setSaving(true);
     try {
       const qty = Math.max(1, Math.ceil(Number(prForm.suggestedOrderQty) || 1));
@@ -253,8 +299,8 @@ export function PlanningModule() {
         linkedWoId: prForm.linkedWoId.trim().slice(0, 128),
         linkedWoNumber: prForm.linkedWoNumber.trim().slice(0, 40),
         salesOrderNumber: prForm.salesOrderNumber.trim().slice(0, 40),
-        itemCode: prForm.itemCode.trim().slice(0, 40),
-        materialName: prForm.materialName.trim().slice(0, 160),
+        itemCode: verifiedBom.itemCode.trim().slice(0, 40),
+        materialName: verifiedBom.partName.trim().slice(0, 160),
         uom: prForm.uom.trim().slice(0, 16) || 'PCS',
         requiredQty: Math.max(0, Number(prForm.requiredQty) || 0),
         suggestedOrderQty: qty,
@@ -490,14 +536,22 @@ export function PlanningModule() {
             Master production scheduling, work orders, and work center capacity master data.
           </p>
         </div>
-        {tab !== 'mrp' && (tab === 'workOrders' ? canPlan : canEditWorkCenters) && (
+        {(tab === 'workOrders' || tab === 'mrp' ? canPlan : canEditWorkCenters) && (
           <button
             type="button"
-            onClick={() => (tab === 'workOrders' ? openNewWo() : openNewWc())}
+            onClick={() => {
+              if (tab === 'workOrders') openNewWo();
+              else if (tab === 'mrp') openManualPr();
+              else openNewWc();
+            }}
             className={btnPrimary}
           >
             <Plus className="w-3.5 h-3.5" />
-            {tab === 'workOrders' ? 'Schedule Work Order' : 'Add Work Center'}
+            {tab === 'workOrders'
+              ? 'Schedule Work Order'
+              : tab === 'mrp'
+                ? 'Raise PR'
+                : 'Add Work Center'}
           </button>
         )}
       </div>
@@ -1354,28 +1408,70 @@ export function PlanningModule() {
               />
             </Field>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <Field label="Item Code" required>
-              <input
-                type="text"
-                required
-                disabled
-                value={prForm.itemCode}
-                className={`${inputCls} font-mono bg-slate-50 text-slate-600`}
-              />
-            </Field>
-            <div className="sm:col-span-2">
-              <Field label="Material Name" required>
-                <input
-                  type="text"
-                  required
-                  value={prForm.materialName}
-                  onChange={(e) => setPrForm({ ...prForm, materialName: e.target.value })}
-                  className={inputCls}
-                />
-              </Field>
-            </div>
-          </div>
+          <MaterialCodeLookupField
+            datalistId="pr-engineering-items"
+            label="Material Code (Engineering Item)"
+            value={prForm.itemCode}
+            boms={boms}
+            canCreateEngineeringItem={canEditBoms}
+            onOpenEngineering={() => {
+              setPrModalOpen(false);
+              onOpenEngineering?.();
+            }}
+            documentLabel="PR"
+            onChange={(nextCode, matched) => {
+              if (matched) {
+                const bestQuote = materialPrices.find(
+                  (mp) =>
+                    mp.materialCode.trim().toLowerCase() === matched.itemCode.trim().toLowerCase() &&
+                    mp.status !== 'Expired',
+                );
+                setPrForm((prev) => ({
+                  ...prev,
+                  itemCode: nextCode,
+                  materialName: matched.partName,
+                  estimatedUnitPrice:
+                    !prPromptSource && prev.estimatedUnitPrice === 0
+                      ? bestQuote?.unitPrice || matched.unitCost || 0
+                      : prev.estimatedUnitPrice,
+                  leadTimeDays:
+                    !prPromptSource && bestQuote?.leadTimeDays
+                      ? bestQuote.leadTimeDays
+                      : !prPromptSource && matched.leadTimeDays
+                        ? matched.leadTimeDays
+                        : prev.leadTimeDays,
+                  preferredVendorId:
+                    !prPromptSource && !prev.preferredVendorId && bestQuote?.vendorId
+                      ? bestQuote.vendorId
+                      : prev.preferredVendorId,
+                  preferredVendorName:
+                    !prPromptSource && !prev.preferredVendorName && bestQuote?.vendorName
+                      ? bestQuote.vendorName
+                      : prev.preferredVendorName,
+                }));
+              } else {
+                setPrForm((prev) => ({
+                  ...prev,
+                  itemCode: nextCode,
+                  materialName: '',
+                }));
+              }
+            }}
+          />
+          <Field label="Material Description (Auto-filled from Engineering Item)" required>
+            <input
+              type="text"
+              required
+              readOnly
+              value={prForm.materialName}
+              placeholder={
+                prForm.itemCode.trim()
+                  ? 'Waiting for valid Engineering Item code...'
+                  : 'Enter a Material Code above to auto-fill description'
+              }
+              className={`${inputCls} bg-slate-50 text-slate-700 cursor-not-allowed`}
+            />
+          </Field>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <Field label="Required Date" required>
               <input
@@ -1505,7 +1601,7 @@ export function PlanningModule() {
               <button type="button" onClick={() => setPrModalOpen(false)} className={btnSecondary}>
                 Cancel
               </button>
-              <button type="submit" disabled={saving} className={btnPrimary}>
+              <button type="submit" disabled={saving || !matchedPrBom} className={btnPrimary}>
                 {saving ? 'Submitting...' : 'Submit PR to Purchasing'}
               </button>
             </div>

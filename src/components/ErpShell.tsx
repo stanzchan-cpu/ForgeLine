@@ -602,8 +602,12 @@ export function ErpShell() {
           {activeModule === 'overview' && <OverviewModule onNavigate={handleSelectModule} />}
           {activeModule === 'sales' && isModuleEnabled('sales') && <SalesModule />}
           {activeModule === 'engineering' && isModuleEnabled('engineering') && <EngineeringModule />}
-          {activeModule === 'planning' && isModuleEnabled('planning') && <PlanningModule />}
-          {activeModule === 'purchasing' && isModuleEnabled('purchasing') && <PurchasingModule />}
+          {activeModule === 'planning' && isModuleEnabled('planning') && (
+            <PlanningModule onOpenEngineering={() => handleSelectModule('engineering')} />
+          )}
+          {activeModule === 'purchasing' && isModuleEnabled('purchasing') && (
+            <PurchasingModule onOpenEngineering={() => handleSelectModule('engineering')} />
+          )}
           {activeModule === 'production' && isModuleEnabled('production') && <ProductionModule />}
           {activeModule === 'logistics' && isModuleEnabled('logistics') && <LogisticsModule />}
           {activeModule === 'kastam' && isModuleEnabled('logistics') && <KastamModule />}

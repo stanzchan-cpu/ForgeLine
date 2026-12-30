@@ -735,6 +735,7 @@ export interface PurchaseOrder extends BaseRecord {
   linkedWoNumber: string;
   linkedPrId?: string;
   linkedPrNumber?: string;
+  itemCode?: string;
   materialDesc: string;
   quantity: number;
   unitPrice: number;

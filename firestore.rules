@@ -599,7 +599,7 @@ service cloud.firestore {
 
     function isValidPurchaseOrder(data) {
       return data.keys().hasAll(['poNumber', 'vendorId', 'vendorName', 'linkedWoId', 'linkedWoNumber', 'materialDesc', 'quantity', 'unitPrice', 'totalAmount', 'expectedDate', 'status', 'ownerId', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['poNumber', 'vendorId', 'vendorName', 'vendorEmail', 'linkedWoId', 'linkedWoNumber', 'linkedPrId', 'linkedPrNumber', 'materialDesc', 'quantity', 'unitPrice', 'currency', 'totalAmount', 'expectedDate', 'status', 'submittedBy', 'approvedBy', 'approvedLevel', 'approvedAt', 'rejectionReason', 'ccEmail', 'emailedTo', 'issuedAt', 'notes', 'companyId', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['poNumber', 'vendorId', 'vendorName', 'vendorEmail', 'linkedWoId', 'linkedWoNumber', 'linkedPrId', 'linkedPrNumber', 'itemCode', 'materialDesc', 'quantity', 'unitPrice', 'currency', 'totalAmount', 'expectedDate', 'status', 'submittedBy', 'approvedBy', 'approvedLevel', 'approvedAt', 'rejectionReason', 'ccEmail', 'emailedTo', 'issuedAt', 'notes', 'companyId', 'ownerId', 'createdAt', 'updatedAt'])
         && (!('companyId' in data) || isBoundedString(data.companyId, 0, 128))
         && isBoundedString(data.poNumber, 1, 40)
         && isValidId(data.vendorId)
@@ -609,6 +609,7 @@ service cloud.firestore {
         && isBoundedString(data.linkedWoNumber, 0, 40)
         && (!('linkedPrId' in data) || isBoundedString(data.linkedPrId, 0, 128))
         && (!('linkedPrNumber' in data) || isBoundedString(data.linkedPrNumber, 0, 40))
+        && (!('itemCode' in data) || isBoundedString(data.itemCode, 0, 40))
         && isBoundedString(data.materialDesc, 1, 180)
         && isNonNegNumber(data.quantity) && data.quantity > 0
         && isNonNegNumber(data.unitPrice)
@@ -1299,7 +1300,7 @@ service cloud.firestore {
                   incoming().status in ['Draft', 'Pending Approval']
                   || (!poApprovalRequired() && incoming().status in ['Approved', 'Issued'])
                 )
-                && incoming().diff(existing()).affectedKeys().hasOnly(['vendorId', 'vendorName', 'vendorEmail', 'linkedWoId', 'linkedWoNumber', 'linkedPrId', 'linkedPrNumber', 'materialDesc', 'quantity', 'unitPrice', 'currency', 'totalAmount', 'expectedDate', 'status', 'submittedBy', 'rejectionReason', 'notes', 'updatedAt'])
+                && incoming().diff(existing()).affectedKeys().hasOnly(['vendorId', 'vendorName', 'vendorEmail', 'linkedWoId', 'linkedWoNumber', 'linkedPrId', 'linkedPrNumber', 'itemCode', 'materialDesc', 'quantity', 'unitPrice', 'currency', 'totalAmount', 'expectedDate', 'status', 'submittedBy', 'rejectionReason', 'notes', 'updatedAt'])
               )
               || (
                 existing().status == 'Pending Approval'

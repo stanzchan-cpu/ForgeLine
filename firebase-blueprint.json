@@ -406,6 +406,7 @@
         "linkedWoNumber": { "type": "string", "maxLength": 40 },
         "linkedPrId": { "type": "string", "maxLength": 128 },
         "linkedPrNumber": { "type": "string", "maxLength": 40 },
+        "itemCode": { "type": "string", "maxLength": 40 },
         "materialDesc": { "type": "string", "maxLength": 180 },
         "quantity": { "type": "number" },
         "unitPrice": { "type": "number" },
