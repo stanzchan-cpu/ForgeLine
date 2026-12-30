@@ -35,6 +35,8 @@ export function PurchasingModule() {
     updateRecord,
     deleteRecord,
     approvePartyRecord,
+    previewNextDocumentNumber,
+    consumeDocumentNumber,
     notify,
   } = useErp();
 
@@ -105,7 +107,7 @@ export function PurchasingModule() {
   const openNewPo = () => {
     setEditingPo(null);
     setPoForm({
-      poNumber: `PO-2027-${401 + purchaseOrders.length}`,
+      poNumber: previewNextDocumentNumber('purchaseOrder').number,
       vendorId: vendors[0]?.id || '',
       linkedWoId: '',
       materialDesc: '',
@@ -122,7 +124,7 @@ export function PurchasingModule() {
     eta.setDate(eta.getDate() + Math.max(1, quote.leadTimeDays || 7));
     setEditingPo(null);
     setPoForm({
-      poNumber: `PO-2027-${401 + purchaseOrders.length}`,
+      poNumber: previewNextDocumentNumber('purchaseOrder').number,
       vendorId: quote.vendorId,
       linkedWoId: '',
       materialDesc: `${quote.materialCode} — ${quote.materialName}`.slice(0, 180),
@@ -177,11 +179,12 @@ export function PurchasingModule() {
         await updateRecord('purchaseOrders', editingPo.id, payload);
         notify('success', `Updated ${editingPo.poNumber}.`);
       } else {
+        const finalPoNumber = await consumeDocumentNumber('purchaseOrder', poForm.poNumber);
         await createRecord('purchaseOrders', generateDocId('po'), {
-          poNumber: poForm.poNumber.trim().slice(0, 40),
+          poNumber: finalPoNumber.trim().slice(0, 40),
           ...payload,
         });
-        notify('success', `Created ${poForm.poNumber}.`);
+        notify('success', `Created ${finalPoNumber}.`);
       }
       setPoModalOpen(false);
     } catch (err) {
@@ -203,7 +206,7 @@ export function PurchasingModule() {
   const openNewVend = () => {
     setEditingVend(null);
     setVendForm({
-      code: `VEND-${2001 + vendors.length}`,
+      code: previewNextDocumentNumber('vendor').number,
       companyName: '',
       category: 'Raw Aluminum & Steel',
       contactPerson: '',
@@ -254,16 +257,18 @@ export function PurchasingModule() {
         await updateRecord('vendors', editingVend.id, payload);
         notify('success', `Updated vendor ${payload.companyName}.`);
       } else {
+        const finalCode = await consumeDocumentNumber('vendor', vendForm.code);
         await createRecord('vendors', generateDocId('vend'), {
           ...payload,
+          code: finalCode.trim().slice(0, 32),
           approvalStatus: isApprover ? 'Approved' : 'Pending Approval',
           approvedBy: isApprover ? (profile?.displayName || 'System Admin') : '',
         });
         notify(
           'success',
           isApprover
-            ? `Added and approved vendor ${payload.companyName}.`
-            : `Submitted ${payload.companyName} for Admin approval.`,
+            ? `Added and approved vendor ${payload.companyName} (${finalCode}).`
+            : `Submitted ${payload.companyName} (${finalCode}) for Admin approval.`,
         );
       }
       setVendModalOpen(false);

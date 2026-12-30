@@ -5,6 +5,7 @@ import {
   CalendarRange,
   Cpu,
   Factory,
+  FileSpreadsheet,
   Landmark,
   LayoutDashboard,
   Search,
@@ -14,7 +15,7 @@ import {
   Warehouse,
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import type { CompanyModuleKey, ModuleKey } from '../types/erp';
+import { resolveSalesOrderCurrency, type CompanyModuleKey, type ModuleKey } from '../types/erp';
 import { formatCurrency } from './ui/Primitives';
 
 interface CommandItem {
@@ -28,16 +29,17 @@ interface CommandItem {
 }
 
 const MODULE_COMMANDS: CommandItem[] = [
-  { id: 'nav-overview', group: 'Modules', title: 'Control Tower', subtitle: 'Executive overview, KPIs & Order-to-Cash ledger', module: 'overview', icon: LayoutDashboard },
+  { id: 'nav-overview', group: 'Modules', title: 'Dashboard', subtitle: 'Summary KPIs, alerts & Order-to-Cash ledger', module: 'overview', icon: LayoutDashboard },
   { id: 'nav-sales', group: 'Modules', title: 'Sales', subtitle: 'Quotes, Sales Orders & Customers Master', module: 'sales', icon: TrendingUp },
   { id: 'nav-engineering', group: 'Modules', title: 'Engineering', subtitle: 'Multi-level BOMs, assemblies & routing operations', module: 'engineering', icon: Cpu },
   { id: 'nav-planning', group: 'Modules', title: 'Planning', subtitle: 'Work Orders, BOM explosion & Work Centers', module: 'planning', icon: CalendarRange },
   { id: 'nav-purchasing', group: 'Modules', title: 'Purchasing', subtitle: 'Purchase Orders, Raw Material Sourcing & Vendors', module: 'purchasing', icon: ShoppingCart },
   { id: 'nav-production', group: 'Modules', title: 'Production', subtitle: 'Shop floor execution, QC gates & Shifts', module: 'production', icon: Factory },
   { id: 'nav-logistics', group: 'Modules', title: 'Logistics & Warehouse', subtitle: 'Delivery Orders, Inbound GRN & Inventory Bins', module: 'logistics', icon: Warehouse },
+  { id: 'nav-kastam', group: 'Modules', title: 'Kastam & LMW Reports', subtitle: 'JKDM Import (K1), Export (K2), K8/K9 & LMW M1/M2/M4', module: 'kastam', icon: FileSpreadsheet },
   { id: 'nav-finance', group: 'Modules', title: 'Finance', subtitle: 'AR Invoices, cash receipts & payment terms', module: 'finance', icon: Landmark },
   { id: 'nav-companies', group: 'Modules', title: 'Companies & Entities', subtitle: 'Create companies, enable/disable entities & module features', module: 'companies', icon: Building2 },
-  { id: 'nav-admin', group: 'Modules', title: 'Access Control & Audit Log', subtitle: 'Per-user permissions, approvals & change diffs', module: 'admin', icon: ShieldCheck },
+  { id: 'nav-admin', group: 'Modules', title: 'Settings, Users & Audit Log', subtitle: 'Users, roles, document numbering & change history', module: 'admin', icon: ShieldCheck },
 ];
 
 const GATED_MODULES = new Set<string>([
@@ -87,9 +89,12 @@ export function CommandPalette({
 
   const availableModuleCommands = useMemo(
     () =>
-      MODULE_COMMANDS.filter((m) =>
-        GATED_MODULES.has(m.module) ? isModuleEnabled(m.module as CompanyModuleKey) : true,
-      ),
+      MODULE_COMMANDS.filter((m) => {
+        if (m.module === 'kastam') return isModuleEnabled('logistics');
+        return GATED_MODULES.has(m.module)
+          ? isModuleEnabled(m.module as CompanyModuleKey)
+          : true;
+      }),
     [isModuleEnabled],
   );
 
@@ -120,7 +125,7 @@ export function CommandPalette({
           group: 'Sales Orders',
           title: `${so.orderNumber} — ${so.customerName}`,
           subtitle: `${so.itemCode} · ${so.partName}`,
-          meta: `${formatCurrency(so.totalAmount)} · ${so.status}`,
+          meta: `${formatCurrency(so.totalAmount, resolveSalesOrderCurrency(so, customers))} · ${so.status}`,
           module: 'sales',
           icon: TrendingUp,
         });
@@ -274,11 +279,12 @@ export function CommandPalette({
     }
 
     return results
-      .filter((item) =>
-        GATED_MODULES.has(item.module)
+      .filter((item) => {
+        if (item.module === 'kastam') return isModuleEnabled('logistics');
+        return GATED_MODULES.has(item.module)
           ? isModuleEnabled(item.module as CompanyModuleKey)
-          : true,
-      )
+          : true;
+      })
       .slice(0, 18);
   }, [
     query,

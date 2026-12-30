@@ -4,6 +4,8 @@ import { generateDocId, useErp } from '../context/ErpContext';
 import { downloadCsv } from '../utils/exportCsv';
 import {
   DIVISIONS,
+  resolveSalesOrderCurrency,
+  type CompanyCurrency,
   type Customer,
   type Division,
   type SalesOrder,
@@ -39,6 +41,8 @@ export function SalesModule() {
     updateRecord,
     deleteRecord,
     approvePartyRecord,
+    previewNextDocumentNumber,
+    consumeDocumentNumber,
     notify,
   } = useErp();
 
@@ -61,6 +65,7 @@ export function SalesModule() {
     division: 'CNC Machining' as Division,
     quantity: 1,
     unitPrice: 0,
+    currency: 'USD' as CompanyCurrency,
     deliveryDate: '2027-01-30',
     notes: '',
     status: 'Quote' as SalesOrderStatus,
@@ -113,17 +118,17 @@ export function SalesModule() {
   }, [customers, search, divisionFilter]);
 
   const openNewSo = () => {
-    const nextIdx = 101 + salesOrders.length;
     const defaultCust = customers[0];
     setEditingSo(null);
     setSoForm({
-      orderNumber: `SO-2027-${nextIdx}`,
+      orderNumber: previewNextDocumentNumber('salesOrder').number,
       customerId: defaultCust?.id || '',
       itemCode: boms[0]?.itemCode || 'FG-CNC-001',
       partName: boms[0]?.partName || '',
       division: boms[0]?.division || 'CNC Machining',
       quantity: 1,
       unitPrice: boms[0]?.sellingPrice || 500,
+      currency: defaultCust?.currency || 'USD',
       deliveryDate: '2027-02-15',
       notes: '',
       status: 'Quote',
@@ -141,6 +146,7 @@ export function SalesModule() {
       division: so.division,
       quantity: so.quantity,
       unitPrice: so.unitPrice,
+      currency: resolveSalesOrderCurrency(so, customers),
       deliveryDate: so.deliveryDate,
       notes: so.notes,
       status: so.status,
@@ -183,6 +189,7 @@ export function SalesModule() {
         division: soForm.division,
         quantity: qty,
         unitPrice,
+        currency: cust.currency,
         totalAmount,
         deliveryDate: soForm.deliveryDate.trim().slice(0, 32),
         notes: soForm.notes.trim().slice(0, 400),
@@ -192,11 +199,12 @@ export function SalesModule() {
         await updateRecord('salesOrders', editingSo.id, payload);
         notify('success', `Updated ${editingSo.orderNumber}.`);
       } else {
+        const finalOrderNumber = await consumeDocumentNumber('salesOrder', soForm.orderNumber);
         await createRecord('salesOrders', generateDocId('so'), {
-          orderNumber: soForm.orderNumber.trim().slice(0, 40),
+          orderNumber: finalOrderNumber.trim().slice(0, 40),
           ...payload,
         });
-        notify('success', `Created ${soForm.orderNumber}.`);
+        notify('success', `Created ${finalOrderNumber}.`);
       }
       setSoModalOpen(false);
     } catch (err) {
@@ -216,10 +224,9 @@ export function SalesModule() {
   };
 
   const openNewCust = () => {
-    const nextIdx = 1001 + customers.length;
     setEditingCust(null);
     setCustForm({
-      code: `CUST-${nextIdx}`,
+      code: previewNextDocumentNumber('customer').number,
       companyName: '',
       contactPerson: '',
       email: '',
@@ -273,16 +280,18 @@ export function SalesModule() {
         await updateRecord('customers', editingCust.id, payload);
         notify('success', `Updated customer ${payload.companyName}.`);
       } else {
+        const finalCode = await consumeDocumentNumber('customer', custForm.code);
         await createRecord('customers', generateDocId('cust'), {
           ...payload,
+          code: finalCode.trim().slice(0, 32),
           approvalStatus: isApprover ? 'Approved' : 'Pending Approval',
           approvedBy: isApprover ? (profile?.displayName || 'System Admin') : '',
         });
         notify(
           'success',
           isApprover
-            ? `Added and approved customer ${payload.companyName}.`
-            : `Submitted ${payload.companyName} for Admin approval.`,
+            ? `Added and approved customer ${payload.companyName} (${finalCode}).`
+            : `Submitted ${payload.companyName} (${finalCode}) for Admin approval.`,
         );
       }
       setCustModalOpen(false);
@@ -311,7 +320,7 @@ export function SalesModule() {
                 if (tab === 'orders') {
                   downloadCsv(
                     'forgeline-sales-orders',
-                    ['Order No', 'Customer', 'Item Code', 'Part Name', 'Division', 'Qty', 'Unit Price', 'Total', 'Due Date', 'Status'],
+                    ['Order No', 'Customer', 'Item Code', 'Part Name', 'Division', 'Qty', 'Currency', 'Unit Price', 'Total', 'Due Date', 'Status'],
                     filteredOrders.map((so) => [
                       so.orderNumber,
                       so.customerName,
@@ -319,6 +328,7 @@ export function SalesModule() {
                       so.partName,
                       so.division,
                       so.quantity,
+                      resolveSalesOrderCurrency(so, customers),
                       so.unitPrice,
                       so.totalAmount,
                       so.deliveryDate,
@@ -447,7 +457,7 @@ export function SalesModule() {
                         {so.quantity}
                       </td>
                       <td className="py-3 px-4 font-mono tabular-nums text-right text-slate-900 font-medium whitespace-nowrap">
-                        {formatCurrency(so.totalAmount)}
+                        {formatCurrency(so.totalAmount, resolveSalesOrderCurrency(so, customers))}
                       </td>
                       <td className="py-3 px-4 font-mono tabular-nums text-slate-600 whitespace-nowrap">
                         {so.deliveryDate}
@@ -655,13 +665,21 @@ export function SalesModule() {
               <select
                 required
                 value={soForm.customerId}
-                onChange={(e) => setSoForm({ ...soForm, customerId: e.target.value })}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  const picked = customers.find((c) => c.id === nextId);
+                  setSoForm((prev) => ({
+                    ...prev,
+                    customerId: nextId,
+                    currency: picked?.currency || 'USD',
+                  }));
+                }}
                 className={inputCls}
               >
                 <option value="">Select customer...</option>
                 {customers.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.code} — {c.companyName}
+                    {c.code} — {c.companyName} · {c.currency}
                     {c.approvalStatus && c.approvalStatus !== 'Approved' ? ` (${c.approvalStatus})` : ''}
                   </option>
                 ))}
@@ -716,7 +734,7 @@ export function SalesModule() {
                 className={`${inputCls} font-mono tabular-nums`}
               />
             </Field>
-            <Field label="Unit Price (USD)" required>
+            <Field label={`Unit Price (${soForm.currency})`} required>
               <input
                 type="number"
                 min={0}
@@ -750,9 +768,9 @@ export function SalesModule() {
               </select>
             </Field>
             <div className="flex flex-col justify-end pb-1">
-              <span className="text-xs text-slate-500">Order Total</span>
+              <span className="text-xs text-slate-500">Order Total ({soForm.currency})</span>
               <span className="text-lg font-semibold font-mono tabular-nums text-slate-900">
-                {formatCurrency((Number(soForm.quantity) || 0) * (Number(soForm.unitPrice) || 0))}
+                {formatCurrency((Number(soForm.quantity) || 0) * (Number(soForm.unitPrice) || 0), soForm.currency)}
               </span>
             </div>
           </div>

@@ -25,6 +25,7 @@ import {
   limit,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -55,7 +56,13 @@ import {
   type CompanyModuleKey,
   type CompanyStatus,
   type Customer,
+  type CustomsDeclaration,
   type Department,
+  type DocumentDateFormat,
+  type DocumentResetPolicy,
+  type DocumentSeparator,
+  type DocumentSequence,
+  type DocumentSequenceType,
   type FinanceTerm,
   type InventoryItem,
   type Invoice,
@@ -80,6 +87,16 @@ import {
   resolveLoginEmail,
   resolveRoleFromDepartment,
 } from '../types/erp';
+import {
+  buildDefaultSequenceConfig,
+  computeFallbackNextNumber,
+  DOCUMENT_SEQUENCE_DEFS,
+  DOCUMENT_SEQUENCE_MAP,
+  formatDocumentNumber,
+  getSequenceDocId,
+  resolveEffectiveCounter,
+  sanitizeCodeToken,
+} from '../utils/documentNumbering';
 import { seedSampleErpData } from '../utils/seedData';
 
 export interface ToastNotice {
@@ -88,7 +105,7 @@ export interface ToastNotice {
   message: string;
 }
 
-const AUDITED_COLLECTIONS = new Set<string>([...MASTER_PERMISSION_KEYS, 'materialPrices', 'companies']);
+const AUDITED_COLLECTIONS = new Set<string>([...MASTER_PERMISSION_KEYS, 'materialPrices', 'companies', 'customsDeclarations']);
 const ACTIVE_COMPANY_STORAGE_KEY = 'forgeline_active_company_id';
 const COMPANY_SCOPED_COLLECTIONS = new Set<string>([
   'customers',
@@ -104,6 +121,7 @@ const COMPANY_SCOPED_COLLECTIONS = new Set<string>([
   'purchaseOrders',
   'shipments',
   'invoices',
+  'customsDeclarations',
 ]);
 
 function sanitizeAuditSnapshot(obj: Record<string, unknown> | undefined | null): Record<string, unknown> {
@@ -175,6 +193,9 @@ function getRecordLabel(collectionName: string, data: Record<string, unknown>, f
   if (collectionName === 'companies') {
     return `${String(data.code || '')} ${String(data.name || '')}`.trim().slice(0, 180) || fallbackId;
   }
+  if (collectionName === 'customsDeclarations') {
+    return `${String(data.formType || '')} ${String(data.formNo || '')}`.trim().slice(0, 180) || fallbackId;
+  }
   return `${String(data.code || '')} ${String(data.name || '')}`.trim().slice(0, 180) || fallbackId;
 }
 
@@ -216,11 +237,13 @@ interface ErpContextValue {
   purchaseOrders: PurchaseOrder[];
   shipments: Shipment[];
   invoices: Invoice[];
+  customsDeclarations: CustomsDeclaration[];
   companies: Company[];
   activeCompany: Company | null;
   activeCompanyId: string | null;
   setActiveCompanyId: (companyId: string) => void;
   companyRecordCounts: Record<string, number>;
+  documentSequences: DocumentSequence[];
   isModuleEnabled: (key: CompanyModuleKey) => boolean;
   usersList: UserProfile[];
   userInvites: UserInvite[];
@@ -314,6 +337,28 @@ interface ErpContextValue {
     enabled: boolean,
   ) => Promise<void>;
   setDefaultCompany: (companyId: string) => Promise<void>;
+  saveDocumentSequence: (input: {
+    docType: DocumentSequenceType;
+    alphaPrefix: string;
+    prefix: string;
+    separator: DocumentSeparator;
+    dateFormat: DocumentDateFormat;
+    padding: number;
+    nextNumber: number;
+    suffix: string;
+    resetPolicy: DocumentResetPolicy;
+    enabled: boolean;
+  }) => Promise<void>;
+  initializeDefaultSequences: () => Promise<void>;
+  previewNextDocumentNumber: (docType: DocumentSequenceType) => {
+    number: string;
+    isAuto: boolean;
+    isConfigured: boolean;
+  };
+  consumeDocumentNumber: (
+    docType: DocumentSequenceType,
+    submittedNumber: string,
+  ) => Promise<string>;
 }
 
 const ErpContext = createContext<ErpContextValue | null>(null);
@@ -349,6 +394,8 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
   const [rawPurchaseOrders, setRawPurchaseOrders] = useState<PurchaseOrder[]>([]);
   const [rawShipments, setRawShipments] = useState<Shipment[]>([]);
   const [rawInvoices, setRawInvoices] = useState<Invoice[]>([]);
+  const [rawCustomsDeclarations, setRawCustomsDeclarations] = useState<CustomsDeclaration[]>([]);
+  const [rawDocumentSequences, setRawDocumentSequences] = useState<DocumentSequence[]>([]);
   const [companies, setCompanies] = useState<Company[]>([]);
   const [activeCompanyIdState, setActiveCompanyIdState] = useState<string | null>(() => {
     try {
@@ -427,6 +474,15 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
   const purchaseOrders = useMemo(() => scopeList(rawPurchaseOrders), [rawPurchaseOrders, scopeList]);
   const shipments = useMemo(() => scopeList(rawShipments), [rawShipments, scopeList]);
   const invoices = useMemo(() => scopeList(rawInvoices), [rawInvoices, scopeList]);
+  const customsDeclarations = useMemo(
+    () => scopeList(rawCustomsDeclarations),
+    [rawCustomsDeclarations, scopeList],
+  );
+  const seqCompanyKey = activeCompany?.id || defaultCompany?.id || 'default';
+  const documentSequences = useMemo(
+    () => rawDocumentSequences.filter((s) => s.companyId === seqCompanyKey),
+    [rawDocumentSequences, seqCompanyKey],
+  );
 
   const companyRecordCounts = useMemo<Record<string, number>>(() => {
     const counts: Record<string, number> = {};
@@ -602,13 +658,15 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
           return lookup(rawFinanceTerms);
         case 'companies':
           return lookup(companies);
+        case 'customsDeclarations':
+          return lookup(rawCustomsDeclarations);
         case 'users':
           return lookup(usersList);
         default:
           return null;
       }
     },
-    [rawCustomers, rawVendors, rawMaterialPrices, rawBoms, rawWorkCenters, rawShifts, rawInventory, rawFinanceTerms, companies, usersList],
+    [rawCustomers, rawVendors, rawMaterialPrices, rawBoms, rawWorkCenters, rawShifts, rawInventory, rawFinanceTerms, companies, rawCustomsDeclarations, usersList],
   );
 
   const fetchCollection = useCallback(async <T,>(colName: string): Promise<T[]> => {
@@ -639,7 +697,9 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         poData,
         shipData,
         invoiceData,
+        customsData,
         companyData,
+        seqData,
         metaSnap,
       ] = await Promise.all([
         fetchCollection<Customer>('customers'),
@@ -655,7 +715,9 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         fetchCollection<PurchaseOrder>('purchaseOrders'),
         fetchCollection<Shipment>('shipments'),
         fetchCollection<Invoice>('invoices'),
+        fetchCollection<CustomsDeclaration>('customsDeclarations'),
         fetchCollection<Company>('companies'),
+        fetchCollection<DocumentSequence>('documentSequences'),
         getDoc(doc(db, 'meta', 'seedStatus')),
       ]);
 
@@ -672,6 +734,8 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       setRawPurchaseOrders(poData);
       setRawShipments(shipData);
       setRawInvoices(invoiceData);
+      setRawCustomsDeclarations(customsData);
+      setRawDocumentSequences(seqData);
       setCompanies(
         [...companyData].sort((a, b) => {
           if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
@@ -848,6 +912,8 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         setRawPurchaseOrders([]);
         setRawShipments([]);
         setRawInvoices([]);
+        setRawCustomsDeclarations([]);
+        setRawDocumentSequences([]);
         setCompanies([]);
         setUsersList([]);
         setUserInvites([]);
@@ -1679,6 +1745,226 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     [companies, writeAuditLog, notify, refreshAll],
   );
 
+  const getExistingNumbersForDocType = useCallback(
+    (docType: DocumentSequenceType): string[] => {
+      switch (docType) {
+        case 'salesOrder':
+          return salesOrders.map((r) => r.orderNumber);
+        case 'workOrder':
+          return workOrders.map((r) => r.woNumber);
+        case 'purchaseOrder':
+          return purchaseOrders.map((r) => r.poNumber);
+        case 'shipment':
+          return shipments.map((r) => r.doNumber);
+        case 'invoice':
+          return invoices.map((r) => r.invoiceNumber);
+        case 'customer':
+          return customers.map((r) => r.code);
+        case 'vendor':
+          return vendors.map((r) => r.code);
+        case 'workCenter':
+          return workCenters.map((r) => r.code);
+        case 'shift':
+          return shifts.map((r) => r.code);
+        case 'inventory':
+          return inventory.map((r) => r.sku);
+      }
+    },
+    [salesOrders, workOrders, purchaseOrders, shipments, invoices, customers, vendors, workCenters, shifts, inventory],
+  );
+
+  const previewNextDocumentNumber = useCallback(
+    (docType: DocumentSequenceType) => {
+      const configured = documentSequences.find((s) => s.docType === docType);
+      if (configured) {
+        return {
+          number: formatDocumentNumber(configured),
+          isAuto: configured.enabled,
+          isConfigured: true,
+        };
+      }
+      return {
+        number: computeFallbackNextNumber(
+          docType,
+          getExistingNumbersForDocType(docType),
+          seqCompanyKey,
+        ),
+        isAuto: false,
+        isConfigured: false,
+      };
+    },
+    [documentSequences, getExistingNumbersForDocType, seqCompanyKey],
+  );
+
+  const consumeDocumentNumber = useCallback(
+    async (docType: DocumentSequenceType, submittedNumber: string): Promise<string> => {
+      const trimmed = submittedNumber.trim();
+      const configured = documentSequences.find((s) => s.docType === docType);
+      if (!configured || !configured.enabled) {
+        return trimmed;
+      }
+      const expectedPreview = formatDocumentNumber(configured);
+      // If user explicitly overrode the auto-generated number, keep their manual value without bumping the counter
+      if (trimmed && trimmed !== expectedPreview) {
+        return trimmed;
+      }
+      const seqId = getSequenceDocId(seqCompanyKey, docType);
+      const seqRef = doc(db, 'documentSequences', seqId);
+      try {
+        const assigned = await runTransaction(db, async (tx) => {
+          const snap = await tx.get(seqRef);
+          if (!snap.exists()) {
+            return trimmed || expectedPreview;
+          }
+          const data = { id: snap.id, ...snap.data() } as DocumentSequence;
+          if (!data.enabled) {
+            return trimmed || expectedPreview;
+          }
+          const { counter, periodKey } = resolveEffectiveCounter(data);
+          const nextNum = counter + 1;
+          const generated = formatDocumentNumber(data, counter);
+          tx.update(seqRef, {
+            nextNumber: nextNum,
+            lastPeriod: periodKey,
+            updatedAt: serverTimestamp(),
+          });
+          return generated;
+        });
+        return assigned;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `documentSequences/${seqId}`);
+      }
+    },
+    [documentSequences, seqCompanyKey],
+  );
+
+  const saveDocumentSequence = useCallback(
+    async (input: {
+      docType: DocumentSequenceType;
+      alphaPrefix: string;
+      prefix: string;
+      separator: DocumentSeparator;
+      dateFormat: DocumentDateFormat;
+      padding: number;
+      nextNumber: number;
+      suffix: string;
+      resetPolicy: DocumentResetPolicy;
+      enabled: boolean;
+    }) => {
+      if (!user) throw new Error('You must be signed in.');
+      const seqId = getSequenceDocId(seqCompanyKey, input.docType);
+      const ref = doc(db, 'documentSequences', seqId);
+      const existing = documentSequences.find((s) => s.docType === input.docType);
+      const def = DOCUMENT_SEQUENCE_MAP[input.docType];
+      const cleanAlpha = sanitizeCodeToken(input.alphaPrefix, 12);
+      const cleanPrefix = sanitizeCodeToken(input.prefix, 16);
+      const cleanSuffix = sanitizeCodeToken(input.suffix, 12);
+      const cleanPadding = Math.min(8, Math.max(1, Math.floor(Number(input.padding) || 1)));
+      const cleanNext = Math.min(99999999, Math.max(1, Math.floor(Number(input.nextNumber) || 1)));
+      const now = new Date();
+      const yyyy = String(now.getFullYear());
+      const mm = String(now.getMonth() + 1).padStart(2, '0');
+      const lastPeriod =
+        input.resetPolicy === 'yearly' ? yyyy : input.resetPolicy === 'monthly' ? `${yyyy}${mm}` : '';
+
+      const nextData = {
+        alphaPrefix: cleanAlpha,
+        prefix: cleanPrefix,
+        separator: input.separator,
+        dateFormat: input.dateFormat,
+        padding: cleanPadding,
+        nextNumber: cleanNext,
+        suffix: cleanSuffix,
+        resetPolicy: input.resetPolicy,
+        lastPeriod,
+        enabled: input.enabled,
+      };
+
+      try {
+        if (existing) {
+          await updateDoc(ref, {
+            ...nextData,
+            updatedAt: serverTimestamp(),
+          });
+          await writeAuditLog(
+            'documentSequences',
+            seqId,
+            def.label,
+            'UPDATE',
+            `Updated numbering rule for ${def.label} (next: ${formatDocumentNumber({ docType: input.docType, ...nextData })})`,
+            existing as unknown as Record<string, unknown>,
+            nextData,
+          );
+        } else {
+          const payload = {
+            companyId: seqCompanyKey,
+            docType: input.docType,
+            ...nextData,
+            ownerId: user.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          await setDoc(ref, payload);
+          await writeAuditLog(
+            'documentSequences',
+            seqId,
+            def.label,
+            'CREATE',
+            `Configured numbering rule for ${def.label} (next: ${formatDocumentNumber({ docType: input.docType, ...nextData })})`,
+            null,
+            nextData,
+          );
+        }
+        notify('success', `Saved numbering rule for ${def.label}.`);
+        await refreshAll();
+      } catch (error) {
+        handleFirestoreError(
+          error,
+          existing ? OperationType.UPDATE : OperationType.CREATE,
+          `documentSequences/${seqId}`,
+        );
+      }
+    },
+    [user, seqCompanyKey, documentSequences, writeAuditLog, notify, refreshAll],
+  );
+
+  const initializeDefaultSequences = useCallback(async () => {
+    if (!user) throw new Error('You must be signed in.');
+    let createdCount = 0;
+    try {
+      for (const def of DOCUMENT_SEQUENCE_DEFS) {
+        const exists = documentSequences.some((s) => s.docType === def.docType);
+        if (exists) continue;
+        const seqId = getSequenceDocId(seqCompanyKey, def.docType);
+        const defaults = buildDefaultSequenceConfig(def.docType, seqCompanyKey);
+        await setDoc(doc(db, 'documentSequences', seqId), {
+          ...defaults,
+          ownerId: user.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        createdCount += 1;
+      }
+      if (createdCount > 0) {
+        await writeAuditLog(
+          'documentSequences',
+          `init-${seqCompanyKey}`,
+          `Document Numbering (${activeCompany?.code || 'Default'})`,
+          'CREATE',
+          `Initialized ${createdCount} default document numbering sequences`,
+          null,
+          { count: createdCount, companyId: seqCompanyKey },
+        );
+        notify('success', `Initialized ${createdCount} default auto-running number rules.`);
+        await refreshAll();
+      } else {
+        notify('info', 'All document numbering rules are already initialized for this company.');
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, 'documentSequences');
+    }
+  }, [user, seqCompanyKey, documentSequences, activeCompany?.code, writeAuditLog, notify, refreshAll]);
+
   const value: ErpContextValue = {
     authReady,
     user,
@@ -1703,11 +1989,13 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     purchaseOrders,
     shipments,
     invoices,
+    customsDeclarations,
     companies,
     activeCompany,
     activeCompanyId,
     setActiveCompanyId,
     companyRecordCounts,
+    documentSequences,
     isModuleEnabled,
     usersList,
     userInvites,
@@ -1739,6 +2027,10 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     toggleCompanyStatus,
     toggleCompanyModule,
     setDefaultCompany,
+    saveDocumentSequence,
+    initializeDefaultSequences,
+    previewNextDocumentNumber,
+    consumeDocumentNumber,
   };
 
   return <ErpContext.Provider value={value}>{children}</ErpContext.Provider>;

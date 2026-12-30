@@ -42,6 +42,7 @@ import {
   resolveRoleFromDepartment,
 } from '../types/erp';
 import { formatUserFriendlyError } from '../firebase/errors';
+import { DocumentNumberingTab } from './DocumentNumberingTab';
 import {
   AuditDiffModal,
   btnPrimary,
@@ -138,7 +139,7 @@ export function AdminModule() {
     notify,
   } = useErp();
 
-  const [tab, setTab] = useState<'permissions' | 'audit' | 'matrix'>(
+  const [tab, setTab] = useState<'permissions' | 'numbering' | 'audit' | 'matrix'>(
     isRealAdmin ? 'permissions' : 'audit',
   );
   const [auditSearch, setAuditSearch] = useState('');
@@ -480,13 +481,17 @@ export function AdminModule() {
                   label: 'Users & Permissions',
                   count: usersList.length + pendingInvitesCount,
                 },
+                {
+                  key: 'numbering',
+                  label: 'Document Numbering',
+                },
               ]
             : []),
           { key: 'audit', label: 'Audit Log', count: auditLogs.length },
           { key: 'matrix', label: 'Ownership Matrix' },
         ]}
         active={tab}
-        onChange={(k) => setTab(k as 'permissions' | 'audit' | 'matrix')}
+        onChange={(k) => setTab(k as 'permissions' | 'numbering' | 'audit' | 'matrix')}
       />
 
       {/* Per-User Static Data Permission Toggles + Pre-Authorized Invitations */}
@@ -808,6 +813,9 @@ export function AdminModule() {
         </div>
       )}
 
+      {/* Auto-Running Document Numbering */}
+      {tab === 'numbering' && isRealAdmin && <DocumentNumberingTab />}
+
       {/* Immutable Audit Log */}
       {tab === 'audit' && (
         <div className="space-y-4">
@@ -852,6 +860,8 @@ export function AdminModule() {
                     <option value="inventory">Inventory</option>
                     <option value="financeTerms">Finance Terms</option>
                     <option value="companies">Companies</option>
+                    <option value="documentSequences">Document Numbering</option>
+                    <option value="customsDeclarations">Kastam &amp; LMW</option>
                     <option value="users">User Permissions</option>
                   </select>
                 </div>

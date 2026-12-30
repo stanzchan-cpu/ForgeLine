@@ -8,9 +8,9 @@ import {
   ResponsiveContainer,
   CartesianGrid,
 } from 'recharts';
-import { ArrowRight, Database, Download, Search, X } from 'lucide-react';
+import { ArrowRight, Database, Download, FileSpreadsheet, Search, X } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { DIVISIONS, ROLE_LABELS, type Division, type ModuleKey, type SalesOrder } from '../types/erp';
+import { DIVISIONS, resolveSalesOrderCurrency, ROLE_LABELS, type Division, type ModuleKey, type SalesOrder } from '../types/erp';
 import { downloadCsv } from '../utils/exportCsv';
 import { OrderDetailModal } from './OrderDetailModal';
 import {
@@ -66,6 +66,7 @@ export function OverviewModule({
     seeding,
     runSampleSeed,
     loadingData,
+    isModuleEnabled,
   } = useErp();
 
   const [chartMode, setChartMode] = useState<'division' | 'stage'>('division');
@@ -354,6 +355,16 @@ export function OverviewModule({
             >
               <Database className="w-3.5 h-3.5" />
               {seeding ? 'Loading Sample Data...' : 'Load Sample Data'}
+            </button>
+          )}
+          {isModuleEnabled('logistics') && (
+            <button
+              type="button"
+              onClick={() => onNavigate('kastam')}
+              className={btnSecondary}
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Kastam &amp; LMW
             </button>
           )}
           <button
@@ -752,7 +763,7 @@ export function OverviewModule({
                         {inv ? `${inv.invoiceNumber} · ${inv.status}` : '—'}
                       </td>
                       <td className="py-3 px-4 font-mono tabular-nums text-right text-slate-900 whitespace-nowrap">
-                        {formatCurrency(so.totalAmount)}
+                        {formatCurrency(so.totalAmount, resolveSalesOrderCurrency(so, customers))}
                       </td>
                       <td className="py-3 px-4">
                         <StatusText status={so.status} />

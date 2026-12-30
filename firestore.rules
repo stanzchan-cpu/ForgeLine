@@ -229,7 +229,7 @@ service cloud.firestore {
     function isValidAuditLog(data) {
       return data.keys().hasAll(['entityType', 'recordId', 'recordLabel', 'action', 'actorUid', 'actorName', 'actorRole', 'summary', 'changedFields', 'beforeData', 'afterData', 'createdAt'])
         && data.keys().hasOnly(['entityType', 'recordId', 'recordLabel', 'action', 'actorUid', 'actorName', 'actorRole', 'summary', 'changedFields', 'beforeData', 'afterData', 'createdAt'])
-        && data.entityType in ['customers', 'vendors', 'boms', 'workCenters', 'shifts', 'inventory', 'financeTerms', 'materialPrices', 'users', 'companies']
+        && data.entityType in ['customers', 'vendors', 'boms', 'workCenters', 'shifts', 'inventory', 'financeTerms', 'materialPrices', 'users', 'companies', 'documentSequences', 'customsDeclarations']
         && isBoundedString(data.recordId, 1, 128)
         && isBoundedString(data.recordLabel, 1, 180)
         && data.action in ['CREATE', 'UPDATE', 'DELETE', 'APPROVE', 'REJECT', 'PERMISSION_CHANGE']
@@ -408,8 +408,9 @@ service cloud.firestore {
 
     function isValidSalesOrder(data) {
       return data.keys().hasAll(['orderNumber', 'customerId', 'customerName', 'itemCode', 'partName', 'division', 'quantity', 'unitPrice', 'totalAmount', 'deliveryDate', 'notes', 'status', 'ownerId', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['orderNumber', 'customerId', 'customerName', 'itemCode', 'partName', 'division', 'quantity', 'unitPrice', 'totalAmount', 'deliveryDate', 'notes', 'status', 'companyId', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orderNumber', 'customerId', 'customerName', 'itemCode', 'partName', 'division', 'quantity', 'unitPrice', 'currency', 'totalAmount', 'deliveryDate', 'notes', 'status', 'companyId', 'ownerId', 'createdAt', 'updatedAt'])
         && (!('companyId' in data) || isBoundedString(data.companyId, 0, 128))
+        && (!('currency' in data) || data.currency in ['USD', 'EUR', 'SGD', 'MYR', 'JPY'])
         && isBoundedString(data.orderNumber, 1, 40)
         && isValidId(data.customerId)
         && isBoundedString(data.customerName, 1, 140)
@@ -548,6 +549,71 @@ service cloud.firestore {
         && isValidCompanyModules(data.enabledModules)
         && data.status in ['Enabled', 'Disabled']
         && data.isDefault is bool
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDocumentSequence(data) {
+      return data.keys().hasAll(['companyId', 'docType', 'alphaPrefix', 'prefix', 'separator', 'dateFormat', 'padding', 'nextNumber', 'suffix', 'resetPolicy', 'lastPeriod', 'enabled', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['companyId', 'docType', 'alphaPrefix', 'prefix', 'separator', 'dateFormat', 'padding', 'nextNumber', 'suffix', 'resetPolicy', 'lastPeriod', 'enabled', 'ownerId', 'createdAt', 'updatedAt'])
+        && isBoundedString(data.companyId, 1, 128)
+        && data.docType in ['salesOrder', 'workOrder', 'purchaseOrder', 'shipment', 'invoice', 'customer', 'vendor', 'workCenter', 'shift', 'inventory']
+        && isBoundedString(data.alphaPrefix, 0, 12)
+        && isBoundedString(data.prefix, 0, 16)
+        && data.separator in ['-', '/', '_', '']
+        && data.dateFormat in ['NONE', 'YYYY', 'YY', 'YYYYMM', 'YYMM']
+        && data.padding is number && data.padding >= 1 && data.padding <= 8
+        && data.nextNumber is number && data.nextNumber >= 1 && data.nextNumber <= 99999999
+        && isBoundedString(data.suffix, 0, 12)
+        && data.resetPolicy in ['never', 'yearly', 'monthly']
+        && isBoundedString(data.lastPeriod, 0, 16)
+        && data.enabled is bool
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function canBumpDocumentSequence(docType) {
+      return (docType == 'salesOrder' && hasRole('sales_head'))
+        || (docType == 'workOrder' && hasRole('planning_head'))
+        || (docType == 'purchaseOrder' && hasRole('purchasing_head'))
+        || (docType == 'shipment' && hasRole('logistics_head'))
+        || (docType == 'invoice' && hasRole('finance_head'))
+        || (docType == 'customer' && hasMasterPermission('customers'))
+        || (docType == 'vendor' && hasMasterPermission('vendors'))
+        || (docType == 'workCenter' && hasMasterPermission('workCenters'))
+        || (docType == 'shift' && hasMasterPermission('shifts'))
+        || (docType == 'inventory' && hasMasterPermission('inventory'));
+    }
+
+    function isValidCustomsDeclaration(data) {
+      return data.keys().hasAll(['formType', 'formNo', 'declarationDate', 'referenceNo', 'partyName', 'country', 'customsStation', 'lmwLicenseNo', 'hsCode', 'itemCode', 'description', 'quantity', 'uom', 'netWeightKg', 'currency', 'declaredValue', 'exchangeRateToMyr', 'myrValue', 'dutyRatePct', 'sstRatePct', 'taxExemptedMyr', 'status', 'notes', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['formType', 'formNo', 'declarationDate', 'referenceNo', 'partyName', 'country', 'customsStation', 'lmwLicenseNo', 'hsCode', 'itemCode', 'description', 'quantity', 'uom', 'netWeightKg', 'currency', 'declaredValue', 'exchangeRateToMyr', 'myrValue', 'dutyRatePct', 'sstRatePct', 'taxExemptedMyr', 'status', 'notes', 'companyId', 'ownerId', 'createdAt', 'updatedAt'])
+        && (!('companyId' in data) || isBoundedString(data.companyId, 0, 128))
+        && data.formType in ['K1', 'K2', 'K8', 'K9', 'SCRAP']
+        && isBoundedString(data.formNo, 1, 40)
+        && isBoundedString(data.declarationDate, 1, 32)
+        && isBoundedString(data.referenceNo, 0, 60)
+        && isBoundedString(data.partyName, 1, 140)
+        && isBoundedString(data.country, 0, 80)
+        && isBoundedString(data.customsStation, 0, 100)
+        && isBoundedString(data.lmwLicenseNo, 0, 60)
+        && isBoundedString(data.hsCode, 0, 32)
+        && isBoundedString(data.itemCode, 0, 40)
+        && isBoundedString(data.description, 1, 200)
+        && isNonNegNumber(data.quantity) && data.quantity > 0
+        && isBoundedString(data.uom, 1, 16)
+        && isNonNegNumber(data.netWeightKg)
+        && data.currency in ['USD', 'EUR', 'SGD', 'MYR', 'JPY']
+        && isNonNegNumber(data.declaredValue)
+        && isNonNegNumber(data.exchangeRateToMyr) && data.exchangeRateToMyr > 0
+        && isNonNegNumber(data.myrValue)
+        && isNonNegNumber(data.dutyRatePct) && data.dutyRatePct <= 100
+        && isNonNegNumber(data.sstRatePct) && data.sstRatePct <= 100
+        && isNonNegNumber(data.taxExemptedMyr)
+        && data.status in ['Draft', 'Submitted', 'Cleared']
+        && isBoundedString(data.notes, 0, 400)
         && isValidId(data.ownerId)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -892,7 +958,7 @@ service cloud.firestore {
           || (
             !(existing().status in ['Paid', 'Cancelled'])
             && (
-              (hasRole('sales_head') && incoming().status in ['Quote', 'Confirmed', 'Cancelled'] && incoming().diff(existing()).affectedKeys().hasOnly(['customerId', 'customerName', 'itemCode', 'partName', 'division', 'quantity', 'unitPrice', 'totalAmount', 'deliveryDate', 'notes', 'status', 'updatedAt']))
+              (hasRole('sales_head') && incoming().status in ['Quote', 'Confirmed', 'Cancelled'] && incoming().diff(existing()).affectedKeys().hasOnly(['customerId', 'customerName', 'itemCode', 'partName', 'division', 'quantity', 'unitPrice', 'currency', 'totalAmount', 'deliveryDate', 'notes', 'status', 'updatedAt']))
               || (hasRole('planning_head') && incoming().status == 'Planned' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
               || (hasRole('production_head') && incoming().status in ['In Production', 'Ready to Ship'] && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
               || (hasRole('logistics_head') && incoming().status == 'Shipped' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
@@ -1057,6 +1123,75 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'registrationNo', 'country', 'city', 'currency', 'fiscalYearStart', 'contactEmail', 'contactPhone', 'divisions', 'enabledModules', 'status', 'isDefault', 'updatedAt'])
         && isAdmin();
       allow delete: if isValidId(companyId) && isAdmin() && existing().isDefault == false;
+    }
+
+    // 17c. Auto-Running Document Numbering Sequences (Admin configures; authorized creators atomically bump +1)
+    match /documentSequences/{seqId} {
+      allow get: if isActiveUser() && isValidId(seqId);
+      allow list: if isActiveUser();
+      allow create: if isSignedIn()
+        && isVerified()
+        && isValidId(seqId)
+        && isValidDocumentSequence(incoming())
+        && incoming().ownerId == request.auth.uid
+        && validCreateTimestamps(incoming())
+        && isAdmin();
+      allow update: if isSignedIn()
+        && isProvisionedLocalOrVerified()
+        && isValidId(seqId)
+        && isValidDocumentSequence(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().companyId == existing().companyId
+        && incoming().docType == existing().docType
+        && validUpdateTimestamp(incoming())
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['alphaPrefix', 'prefix', 'separator', 'dateFormat', 'padding', 'nextNumber', 'suffix', 'resetPolicy', 'lastPeriod', 'enabled', 'updatedAt'])
+          )
+          || (
+            existing().enabled == true
+            && canBumpDocumentSequence(existing().docType)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['nextNumber', 'lastPeriod', 'updatedAt'])
+            && (
+              (incoming().lastPeriod == existing().lastPeriod && incoming().nextNumber == existing().nextNumber + 1)
+              || (existing().resetPolicy != 'never' && incoming().lastPeriod != existing().lastPeriod && incoming().nextNumber == 2)
+            )
+          )
+        );
+      allow delete: if isValidId(seqId) && isAdmin();
+    }
+
+    // 17d. Malaysian Customs (JKDM) & LMW Declarations
+    match /customsDeclarations/{declId} {
+      allow get: if isActiveUser() && isValidId(declId);
+      allow list: if isActiveUser();
+      allow create: if isSignedIn()
+        && isProvisionedLocalOrVerified()
+        && isValidId(declId)
+        && isValidCustomsDeclaration(incoming())
+        && incoming().ownerId == request.auth.uid
+        && validCreateTimestamps(incoming())
+        && (isAdmin() || hasRole('logistics_head'));
+      allow update: if isSignedIn()
+        && isProvisionedLocalOrVerified()
+        && isValidId(declId)
+        && isValidCustomsDeclaration(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && validUpdateTimestamp(incoming())
+        && (
+          isAdmin()
+          || (
+            existing().status != 'Cleared'
+            && hasRole('logistics_head')
+            && incoming().diff(existing()).affectedKeys().hasOnly(['formType', 'formNo', 'declarationDate', 'referenceNo', 'partyName', 'country', 'customsStation', 'lmwLicenseNo', 'hsCode', 'itemCode', 'description', 'quantity', 'uom', 'netWeightKg', 'currency', 'declaredValue', 'exchangeRateToMyr', 'myrValue', 'dutyRatePct', 'sstRatePct', 'taxExemptedMyr', 'status', 'notes', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(declId) && (
+        isAdmin() || (hasRole('logistics_head') && existing().status == 'Draft')
+      );
     }
 
     // 18. Operational Meta Sentinel

@@ -37,6 +37,8 @@ export function ProductionModule() {
     createRecord,
     updateRecord,
     deleteRecord,
+    previewNextDocumentNumber,
+    consumeDocumentNumber,
     notify,
   } = useErp();
 
@@ -154,7 +156,7 @@ export function ProductionModule() {
   const openNewShift = () => {
     setEditingShift(null);
     setShiftForm({
-      code: `SHF-${shifts.length + 1}`,
+      code: previewNextDocumentNumber('shift').number,
       name: '',
       division: 'CNC Machining',
       supervisor: '',
@@ -202,8 +204,12 @@ export function ProductionModule() {
         await updateRecord('shifts', editingShift.id, payload);
         notify('success', `Updated shift ${payload.code}.`);
       } else {
-        await createRecord('shifts', generateDocId('shift'), payload);
-        notify('success', `Added shift ${payload.code}.`);
+        const finalCode = await consumeDocumentNumber('shift', shiftForm.code);
+        await createRecord('shifts', generateDocId('shift'), {
+          ...payload,
+          code: finalCode.trim().slice(0, 32),
+        });
+        notify('success', `Added shift ${finalCode}.`);
       }
       setShiftModalOpen(false);
     } catch (err) {

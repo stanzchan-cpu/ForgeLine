@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Plus, Pencil, Trash2, DollarSign, FileText, History, Download } from 'lucide-react';
 import { generateDocId, useErp } from '../context/ErpContext';
 import { downloadCsv } from '../utils/exportCsv';
-import type { FinanceTerm, Invoice, InvoiceStatus, SalesOrder } from '../types/erp';
+import { resolveSalesOrderCurrency, type FinanceTerm, type Invoice, type InvoiceStatus, type SalesOrder } from '../types/erp';
 import { formatUserFriendlyError } from '../firebase/errors';
 import {
   AuditDiffModal,
@@ -24,6 +24,7 @@ export function FinanceModule() {
     invoices,
     financeTerms,
     salesOrders,
+    customers,
     shipments,
     auditLogs,
     canManage,
@@ -31,6 +32,8 @@ export function FinanceModule() {
     createRecord,
     updateRecord,
     deleteRecord,
+    previewNextDocumentNumber,
+    consumeDocumentNumber,
     notify,
   } = useErp();
 
@@ -88,7 +91,7 @@ export function FinanceModule() {
   const openNewInvoice = (fromSo?: SalesOrder) => {
     const defaultTax = financeTerms.find((t) => t.termType === 'Tax Code')?.ratePct ?? 9;
     setInvForm({
-      invoiceNumber: `INV-2027-${601 + invoices.length}`,
+      invoiceNumber: previewNextDocumentNumber('invoice').number,
       salesOrderId: fromSo?.id || billableSOs[0]?.id || salesOrders[0]?.id || '',
       invoiceDate: '2027-01-05',
       dueDate: '2027-02-04',
@@ -111,8 +114,9 @@ export function FinanceModule() {
 
     setSaving(true);
     try {
+      const finalInvNo = await consumeDocumentNumber('invoice', invForm.invoiceNumber);
       await createRecord('invoices', generateDocId('inv'), {
-        invoiceNumber: invForm.invoiceNumber.trim().slice(0, 40),
+        invoiceNumber: finalInvNo.trim().slice(0, 40),
         salesOrderId: so.id,
         salesOrderNumber: so.orderNumber,
         shipmentId: sh?.id || '',
@@ -128,7 +132,7 @@ export function FinanceModule() {
         status: 'Issued' as InvoiceStatus,
       });
       await updateRecord('salesOrders', so.id, { status: 'Invoiced' });
-      notify('success', `Issued ${invForm.invoiceNumber} for ${so.orderNumber}.`);
+      notify('success', `Issued ${finalInvNo} for ${so.orderNumber}.`);
       setInvModalOpen(false);
     } catch (err) {
       notify('error', formatUserFriendlyError(err));
@@ -318,7 +322,7 @@ export function FinanceModule() {
               >
                 <div className="min-w-0">
                   <p className="text-xs font-mono font-medium text-slate-900">
-                    {so.orderNumber} · {formatCurrency(so.totalAmount)}
+                    {so.orderNumber} · {formatCurrency(so.totalAmount, resolveSalesOrderCurrency(so, customers))}
                   </p>
                   <p className="text-xs text-slate-600 truncate">{so.customerName}</p>
                 </div>
@@ -531,7 +535,7 @@ export function FinanceModule() {
               <option value="">Select sales order...</option>
               {salesOrders.map((so) => (
                 <option key={so.id} value={so.id}>
-                  {so.orderNumber} — {so.customerName} ({formatCurrency(so.totalAmount)})
+                  {so.orderNumber} — {so.customerName} ({formatCurrency(so.totalAmount, resolveSalesOrderCurrency(so, customers))})
                 </option>
               ))}
             </select>

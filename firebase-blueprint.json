@@ -56,7 +56,7 @@
       "properties": {
         "entityType": {
           "type": "string",
-          "enum": ["customers", "vendors", "boms", "workCenters", "shifts", "inventory", "financeTerms", "materialPrices", "users", "companies"]
+          "enum": ["customers", "vendors", "boms", "workCenters", "shifts", "inventory", "financeTerms", "materialPrices", "users", "companies", "documentSequences", "customsDeclarations"]
         },
         "recordId": { "type": "string", "maxLength": 128 },
         "recordLabel": { "type": "string", "maxLength": 180 },
@@ -293,6 +293,7 @@
         },
         "quantity": { "type": "number" },
         "unitPrice": { "type": "number" },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "SGD", "MYR", "JPY"] },
         "totalAmount": { "type": "number" },
         "deliveryDate": { "type": "string", "maxLength": 32 },
         "notes": { "type": "string", "maxLength": 400 },
@@ -479,6 +480,67 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["email", "displayName", "role", "department", "masterPermissions", "isActive", "status", "invitedBy", "ownerId", "createdAt", "updatedAt"]
+    },
+    "DocumentSequence": {
+      "title": "DocumentSequence",
+      "description": "Per-company auto-running document and master code numbering format and atomic counter.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string", "maxLength": 128 },
+        "docType": {
+          "type": "string",
+          "enum": ["salesOrder", "workOrder", "purchaseOrder", "shipment", "invoice", "customer", "vendor", "workCenter", "shift", "inventory"]
+        },
+        "alphaPrefix": { "type": "string", "maxLength": 12 },
+        "prefix": { "type": "string", "maxLength": 16 },
+        "separator": { "type": "string", "enum": ["-", "/", "_", ""] },
+        "dateFormat": { "type": "string", "enum": ["NONE", "YYYY", "YY", "YYYYMM", "YYMM"] },
+        "padding": { "type": "number" },
+        "nextNumber": { "type": "number" },
+        "suffix": { "type": "string", "maxLength": 12 },
+        "resetPolicy": { "type": "string", "enum": ["never", "yearly", "monthly"] },
+        "lastPeriod": { "type": "string", "maxLength": 16 },
+        "enabled": { "type": "boolean" },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "docType", "alphaPrefix", "prefix", "separator", "dateFormat", "padding", "nextNumber", "suffix", "resetPolicy", "lastPeriod", "enabled", "ownerId", "createdAt", "updatedAt"]
+    },
+    "CustomsDeclaration": {
+      "title": "CustomsDeclaration",
+      "description": "Malaysian Royal Customs (JKDM) Import (K1), Export (K2), Transfer (K8/K9), and LMW Scrap/Disposal declaration records.",
+      "type": "object",
+      "properties": {
+        "formType": { "type": "string", "enum": ["K1", "K2", "K8", "K9", "SCRAP"] },
+        "formNo": { "type": "string", "maxLength": 40 },
+        "declarationDate": { "type": "string", "maxLength": 32 },
+        "referenceNo": { "type": "string", "maxLength": 60 },
+        "partyName": { "type": "string", "maxLength": 140 },
+        "country": { "type": "string", "maxLength": 80 },
+        "customsStation": { "type": "string", "maxLength": 100 },
+        "lmwLicenseNo": { "type": "string", "maxLength": 60 },
+        "hsCode": { "type": "string", "maxLength": 32 },
+        "itemCode": { "type": "string", "maxLength": 40 },
+        "description": { "type": "string", "maxLength": 200 },
+        "quantity": { "type": "number" },
+        "uom": { "type": "string", "maxLength": 16 },
+        "netWeightKg": { "type": "number" },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "SGD", "MYR", "JPY"] },
+        "declaredValue": { "type": "number" },
+        "exchangeRateToMyr": { "type": "number" },
+        "myrValue": { "type": "number" },
+        "dutyRatePct": { "type": "number" },
+        "sstRatePct": { "type": "number" },
+        "taxExemptedMyr": { "type": "number" },
+        "status": { "type": "string", "enum": ["Draft", "Submitted", "Cleared"] },
+        "notes": { "type": "string", "maxLength": 400 },
+        "companyId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["formType", "formNo", "declarationDate", "referenceNo", "partyName", "country", "customsStation", "lmwLicenseNo", "hsCode", "itemCode", "description", "quantity", "uom", "netWeightKg", "currency", "declaredValue", "exchangeRateToMyr", "myrValue", "dutyRatePct", "sstRatePct", "taxExemptedMyr", "status", "notes", "ownerId", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -498,6 +560,8 @@
     "/shipments/{shipmentId}": { "schema": { "$ref": "#/entities/Shipment" }, "description": "Outbound delivery orders and tracking." },
     "/invoices/{invoiceId}": { "schema": { "$ref": "#/entities/Invoice" }, "description": "AR invoices and cash receipts." },
     "/companies/{companyId}": { "schema": { "$ref": "#/entities/Company" }, "description": "Multi-company legal entities with enable/disable status and per-module feature switches." },
+    "/documentSequences/{seqId}": { "schema": { "$ref": "#/entities/DocumentSequence" }, "description": "Per-company auto-running document and master code numbering configurations and atomic counters." },
+    "/customsDeclarations/{declId}": { "schema": { "$ref": "#/entities/CustomsDeclaration" }, "description": "Malaysian JKDM import, export, transfer, and LMW declaration records." },
     "/userInvites/{inviteId}": { "schema": { "$ref": "#/entities/UserInvite" }, "description": "Pre-authorized user invitations matched by email on first sign-in." },
     "/meta/{metaId}": { "schema": { "$ref": "#/entities/MetaFlag" }, "description": "One-time operational sentinel flags." }
   }

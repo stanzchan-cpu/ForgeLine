@@ -98,7 +98,13 @@ export const ROLE_DEFAULT_MASTER_PERMISSIONS: Record<UserRole, MasterPermissions
 
 export type ApprovalStatus = 'Pending Approval' | 'Approved' | 'Rejected';
 
-export type AuditEntityType = MasterPermissionKey | 'materialPrices' | 'users' | 'companies';
+export type AuditEntityType =
+  | MasterPermissionKey
+  | 'materialPrices'
+  | 'users'
+  | 'companies'
+  | 'documentSequences'
+  | 'customsDeclarations';
 export type AuditAction =
   | 'CREATE'
   | 'UPDATE'
@@ -183,6 +189,37 @@ export interface Company extends BaseRecord {
   isDefault: boolean;
 }
 
+export type DocumentSequenceType =
+  | 'salesOrder'
+  | 'workOrder'
+  | 'purchaseOrder'
+  | 'shipment'
+  | 'invoice'
+  | 'customer'
+  | 'vendor'
+  | 'workCenter'
+  | 'shift'
+  | 'inventory';
+
+export type DocumentSeparator = '-' | '/' | '_' | '';
+export type DocumentDateFormat = 'NONE' | 'YYYY' | 'YY' | 'YYYYMM' | 'YYMM';
+export type DocumentResetPolicy = 'never' | 'yearly' | 'monthly';
+
+export interface DocumentSequence extends BaseRecord {
+  companyId: string;
+  docType: DocumentSequenceType;
+  alphaPrefix: string;
+  prefix: string;
+  separator: DocumentSeparator;
+  dateFormat: DocumentDateFormat;
+  padding: number;
+  nextNumber: number;
+  suffix: string;
+  resetPolicy: DocumentResetPolicy;
+  lastPeriod: string;
+  enabled: boolean;
+}
+
 export type ModuleKey =
   | 'overview'
   | 'sales'
@@ -191,9 +228,39 @@ export type ModuleKey =
   | 'purchasing'
   | 'production'
   | 'logistics'
+  | 'kastam'
   | 'finance'
   | 'companies'
   | 'admin';
+
+export type CustomsFormType = 'K1' | 'K2' | 'K8' | 'K9' | 'SCRAP';
+export type CustomsDeclarationStatus = 'Draft' | 'Submitted' | 'Cleared';
+
+export interface CustomsDeclaration extends BaseRecord {
+  formType: CustomsFormType;
+  formNo: string;
+  declarationDate: string;
+  referenceNo: string;
+  partyName: string;
+  country: string;
+  customsStation: string;
+  lmwLicenseNo: string;
+  hsCode: string;
+  itemCode: string;
+  description: string;
+  quantity: number;
+  uom: string;
+  netWeightKg: number;
+  currency: CompanyCurrency;
+  declaredValue: number;
+  exchangeRateToMyr: number;
+  myrValue: number;
+  dutyRatePct: number;
+  sstRatePct: number;
+  taxExemptedMyr: number;
+  status: CustomsDeclarationStatus;
+  notes: string;
+}
 
 export interface BaseRecord {
   id: string;
@@ -443,10 +510,20 @@ export interface SalesOrder extends BaseRecord {
   division: Division;
   quantity: number;
   unitPrice: number;
+  currency?: CompanyCurrency;
   totalAmount: number;
   deliveryDate: string;
   notes: string;
   status: SalesOrderStatus;
+}
+
+export function resolveSalesOrderCurrency(
+  so: Pick<SalesOrder, 'currency' | 'customerId'>,
+  customers: Customer[],
+): CompanyCurrency {
+  if (so.currency) return so.currency;
+  const cust = customers.find((c) => c.id === so.customerId);
+  return cust?.currency || 'USD';
 }
 
 export type WorkOrderStatus =

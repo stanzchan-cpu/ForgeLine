@@ -38,6 +38,8 @@ export function LogisticsModule() {
     createRecord,
     updateRecord,
     deleteRecord,
+    previewNextDocumentNumber,
+    consumeDocumentNumber,
     notify,
   } = useErp();
 
@@ -94,7 +96,7 @@ export function LogisticsModule() {
   const openNewShip = (fromSo?: SalesOrder) => {
     setEditingShip(null);
     setShipForm({
-      doNumber: `DO-2027-${501 + shipments.length}`,
+      doNumber: previewNextDocumentNumber('shipment').number,
       salesOrderId: fromSo?.id || salesOrders[0]?.id || '',
       carrier: 'DHL Freight Express',
       trackingRef: '',
@@ -139,8 +141,9 @@ export function LogisticsModule() {
           setSaving(false);
           return;
         }
+        const finalDoNumber = await consumeDocumentNumber('shipment', shipForm.doNumber);
         await createRecord('shipments', generateDocId('do'), {
-          doNumber: shipForm.doNumber.trim().slice(0, 40),
+          doNumber: finalDoNumber.trim().slice(0, 40),
           salesOrderId: so.id,
           salesOrderNumber: so.orderNumber,
           customerName: so.customerName,
@@ -156,7 +159,7 @@ export function LogisticsModule() {
         if (shipForm.status === 'Dispatched' || shipForm.status === 'Delivered') {
           await updateRecord('salesOrders', so.id, { status: 'Shipped' });
         }
-        notify('success', `Created delivery order ${shipForm.doNumber}.`);
+        notify('success', `Created delivery order ${finalDoNumber}.`);
       }
       setShipModalOpen(false);
     } catch (err) {
@@ -178,7 +181,7 @@ export function LogisticsModule() {
   const openNewInv = () => {
     setEditingInv(null);
     setInvForm({
-      sku: `RM-MAT-${100 + inventory.length}`,
+      sku: previewNextDocumentNumber('inventory').number,
       itemName: '',
       category: 'Raw Material',
       warehouseBin: 'A-01-01',
@@ -232,8 +235,12 @@ export function LogisticsModule() {
         await updateRecord('inventory', editingInv.id, payload);
         notify('success', `Updated stock ${payload.sku}.`);
       } else {
-        await createRecord('inventory', generateDocId('inv'), payload);
-        notify('success', `Added stock item ${payload.sku}.`);
+        const finalSku = await consumeDocumentNumber('inventory', invForm.sku);
+        await createRecord('inventory', generateDocId('inv'), {
+          ...payload,
+          sku: finalSku.trim().slice(0, 40),
+        });
+        notify('success', `Added stock item ${finalSku}.`);
       }
       setInvModalOpen(false);
     } catch (err) {

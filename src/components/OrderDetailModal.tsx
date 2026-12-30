@@ -1,6 +1,6 @@
 import { ArrowRight, CheckCircle2, Circle } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import type { ModuleKey, SalesOrder } from '../types/erp';
+import { resolveSalesOrderCurrency, type ModuleKey, type SalesOrder } from '../types/erp';
 import { buildBomTree } from '../utils/bomTree';
 import { formatCurrency, Modal, StatusText } from './ui/Primitives';
 
@@ -14,6 +14,7 @@ export function OrderDetailModal({
   onNavigate: (module: ModuleKey) => void;
 }) {
   const {
+    customers,
     boms,
     workCenters,
     inventory,
@@ -38,12 +39,13 @@ export function OrderDetailModal({
   const linkedShipments = shipments.filter((s) => s.salesOrderId === salesOrder.id);
   const linkedInvoices = invoices.filter((i) => i.salesOrderId === salesOrder.id);
 
+  const soCurrency = resolveSalesOrderCurrency(salesOrder, customers);
   const totalPoSpend = linkedPos.reduce((s, p) => s + p.totalAmount, 0);
   const totalInvoiced = linkedInvoices.reduce((s, i) => s + i.totalAmount, 0);
   const totalPaid = linkedInvoices.reduce((s, i) => s + i.paidAmount, 0);
   const estBuildCost = bomTree ? bomTree.totalUnitCost * salesOrder.quantity : 0;
   const estGrossMargin =
-    bomTree && salesOrder.totalAmount > 0
+    bomTree && salesOrder.totalAmount > 0 && soCurrency === 'USD'
       ? salesOrder.totalAmount - estBuildCost
       : null;
 
@@ -105,10 +107,10 @@ export function OrderDetailModal({
           <div className="bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5">
             <p className="text-[11px] font-medium text-slate-500">Order Value</p>
             <p className="text-base font-semibold font-mono tabular-nums text-slate-900 mt-0.5">
-              {formatCurrency(salesOrder.totalAmount)}
+              {formatCurrency(salesOrder.totalAmount, soCurrency)}
             </p>
             <p className="text-[11px] text-slate-500">
-              {salesOrder.quantity} × {formatCurrency(salesOrder.unitPrice)}
+              {salesOrder.quantity} × {formatCurrency(salesOrder.unitPrice, soCurrency)}
             </p>
           </div>
           <div className="bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5">
@@ -136,16 +138,18 @@ export function OrderDetailModal({
             <p className="text-[11px] text-slate-500">
               {estGrossMargin !== null && salesOrder.totalAmount > 0
                 ? `${((estGrossMargin / salesOrder.totalAmount) * 100).toFixed(1)}% gross`
-                : 'Link BOM to compute'}
+                : bomTree && soCurrency !== 'USD'
+                  ? `${soCurrency} vs USD BOM`
+                  : 'Link BOM to compute'}
             </p>
           </div>
           <div className="bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5">
             <p className="text-[11px] font-medium text-slate-500">Cash Collected</p>
             <p className="text-base font-semibold font-mono tabular-nums text-slate-900 mt-0.5">
-              {formatCurrency(totalPaid)}
+              {formatCurrency(totalPaid, soCurrency)}
             </p>
             <p className="text-[11px] text-slate-500">
-              {totalInvoiced > 0 ? `of ${formatCurrency(totalInvoiced)} invoiced` : 'Not invoiced yet'}
+              {totalInvoiced > 0 ? `of ${formatCurrency(totalInvoiced, soCurrency)} invoiced` : 'Not invoiced yet'}
             </p>
           </div>
         </div>
@@ -312,7 +316,7 @@ export function OrderDetailModal({
                       </span>
                       <span className="flex items-center gap-2">
                         <span className="font-mono tabular-nums text-slate-500">
-                          {formatCurrency(i.paidAmount)} / {formatCurrency(i.totalAmount)}
+                          {formatCurrency(i.paidAmount, soCurrency)} / {formatCurrency(i.totalAmount, soCurrency)}
                         </span>
                         <StatusText status={i.status} />
                       </span>

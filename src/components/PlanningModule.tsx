@@ -40,6 +40,8 @@ export function PlanningModule() {
     createRecord,
     updateRecord,
     deleteRecord,
+    previewNextDocumentNumber,
+    consumeDocumentNumber,
     notify,
   } = useErp();
 
@@ -115,7 +117,6 @@ export function PlanningModule() {
   }, [workCenters, search]);
 
   const openNewWo = (fromSo?: SalesOrder) => {
-    const nextIdx = 301 + workOrders.length;
     const matchedBom = fromSo
       ? boms.find((b) => b.itemCode.toLowerCase() === fromSo.itemCode.toLowerCase())
       : undefined;
@@ -127,7 +128,7 @@ export function PlanningModule() {
       'Primary Cell';
     setEditingWo(null);
     setWoForm({
-      woNumber: `WO-2027-${nextIdx}`,
+      woNumber: previewNextDocumentNumber('workOrder').number,
       salesOrderId: fromSo?.id || 'STANDALONE',
       salesOrderNumber: fromSo?.orderNumber || 'STANDALONE',
       customerName: fromSo?.customerName || 'Internal Stock',
@@ -146,11 +147,10 @@ export function PlanningModule() {
   };
 
   const openSubAssemblyWo = (parentWo: WorkOrder, sub: SubAssemblyRequirementRow) => {
-    const nextIdx = 301 + workOrders.length;
     setExplosionWo(null);
     setEditingWo(null);
     setWoForm({
-      woNumber: `WO-2027-${nextIdx}`,
+      woNumber: previewNextDocumentNumber('workOrder').number,
       salesOrderId: parentWo.salesOrderId,
       salesOrderNumber: parentWo.salesOrderNumber,
       customerName: parentWo.customerName,
@@ -205,8 +205,9 @@ export function PlanningModule() {
         });
         notify('success', `Updated ${editingWo.woNumber}.`);
       } else {
+        const finalWoNumber = await consumeDocumentNumber('workOrder', woForm.woNumber);
         await createRecord('workOrders', generateDocId('wo'), {
-          woNumber: woForm.woNumber.trim().slice(0, 40),
+          woNumber: finalWoNumber.trim().slice(0, 40),
           salesOrderId: woForm.salesOrderId,
           salesOrderNumber: woForm.salesOrderNumber.trim().slice(0, 40),
           customerName: woForm.customerName.trim().slice(0, 140),
@@ -228,7 +229,7 @@ export function PlanningModule() {
             status: 'Planned',
           });
         }
-        notify('success', `Scheduled ${woForm.woNumber}.`);
+        notify('success', `Scheduled ${finalWoNumber}.`);
       }
       setWoModalOpen(false);
     } catch (err) {
@@ -241,7 +242,7 @@ export function PlanningModule() {
   const openNewWc = () => {
     setEditingWc(null);
     setWcForm({
-      code: `WC-${workCenters.length + 1}`,
+      code: previewNextDocumentNumber('workCenter').number,
       name: '',
       division: 'CNC Machining',
       machineType: '',
@@ -283,8 +284,12 @@ export function PlanningModule() {
         await updateRecord('workCenters', editingWc.id, payload);
         notify('success', `Updated work center ${payload.code}.`);
       } else {
-        await createRecord('workCenters', generateDocId('wc'), payload);
-        notify('success', `Added work center ${payload.code}.`);
+        const finalCode = await consumeDocumentNumber('workCenter', wcForm.code);
+        await createRecord('workCenters', generateDocId('wc'), {
+          ...payload,
+          code: finalCode.trim().slice(0, 32),
+        });
+        notify('success', `Added work center ${finalCode}.`);
       }
       setWcModalOpen(false);
     } catch (err) {

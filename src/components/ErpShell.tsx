@@ -23,6 +23,7 @@ import {
   Building2,
   ChevronDown,
   PowerOff,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { ROLE_LABELS, type CompanyModuleKey, type ModuleKey } from '../types/erp';
@@ -33,6 +34,7 @@ import { PlanningModule } from './PlanningModule';
 import { PurchasingModule } from './PurchasingModule';
 import { ProductionModule } from './ProductionModule';
 import { LogisticsModule } from './LogisticsModule';
+import { KastamModule } from './KastamModule';
 import { FinanceModule } from './FinanceModule';
 import { AdminModule } from './AdminModule';
 import { CompaniesModule } from './CompaniesModule';
@@ -55,16 +57,17 @@ const NAV_ITEMS: {
   group: 'control' | 'departments' | 'system';
   icon: typeof LayoutDashboard;
 }[] = [
-  { key: 'overview', label: 'Control Tower', group: 'control', icon: LayoutDashboard },
+  { key: 'overview', label: 'Dashboard', group: 'control', icon: LayoutDashboard },
   { key: 'sales', label: 'Sales', group: 'departments', icon: TrendingUp },
   { key: 'engineering', label: 'Engineering', group: 'departments', icon: Cpu },
   { key: 'planning', label: 'Planning', group: 'departments', icon: CalendarRange },
   { key: 'purchasing', label: 'Purchasing', group: 'departments', icon: ShoppingCart },
   { key: 'production', label: 'Production', group: 'departments', icon: Factory },
   { key: 'logistics', label: 'Logistics', group: 'departments', icon: Warehouse },
+  { key: 'kastam', label: 'Kastam & LMW', group: 'departments', icon: FileSpreadsheet },
   { key: 'finance', label: 'Finance', group: 'departments', icon: Landmark },
   { key: 'companies', label: 'Companies', group: 'system', icon: Building2 },
-  { key: 'admin', label: 'Access Control', group: 'system', icon: ShieldCheck },
+  { key: 'admin', label: 'Settings & Users', group: 'system', icon: ShieldCheck },
 ];
 
 const FALLBACK_AVATAR = '/src/assets/images/avatar_plant_director_1798508456388.jpg';
@@ -86,6 +89,7 @@ export function ErpShell() {
     purchaseOrders,
     materialPrices,
     shipments,
+    customsDeclarations,
     invoices,
     customers,
     vendors,
@@ -111,15 +115,23 @@ export function ErpShell() {
     [companies],
   );
 
-  // If the user is on a department module that gets disabled for the active company, return to overview
+  const isNavModuleEnabled = useMemo(
+    () => (key: ModuleKey) => {
+      if (key === 'kastam') return isModuleEnabled('logistics');
+      if (DEPARTMENT_MODULE_SET.has(key)) {
+        return isModuleEnabled(key as CompanyModuleKey);
+      }
+      return true;
+    },
+    [isModuleEnabled],
+  );
+
+  // If the user is on a department module that gets disabled for the active company, return to dashboard
   useEffect(() => {
-    if (
-      DEPARTMENT_MODULE_SET.has(activeModule) &&
-      !isModuleEnabled(activeModule as CompanyModuleKey)
-    ) {
+    if (!isNavModuleEnabled(activeModule)) {
       setActiveModule('overview');
     }
-  }, [activeModule, isModuleEnabled]);
+  }, [activeModule, isNavModuleEnabled]);
 
   // Global Cmd+K / Ctrl+K shortcut
   useEffect(() => {
@@ -146,6 +158,7 @@ export function ErpShell() {
     const logisticsQueue =
       salesOrders.filter((s) => s.status === 'Ready to Ship').length +
       shipments.filter((s) => s.status === 'Pending Pick' || s.status === 'Packed').length;
+    const pendingCustoms = customsDeclarations.filter((d) => d.status !== 'Cleared').length;
     const financeOpen = invoices.filter(
       (i) => i.status === 'Issued' || i.status === 'Partial' || i.status === 'Overdue',
     ).length;
@@ -160,11 +173,12 @@ export function ErpShell() {
       purchasing: purchasingPending || undefined,
       production: productionActive || undefined,
       logistics: logisticsQueue || undefined,
+      kastam: pendingCustoms || undefined,
       finance: financeOpen || undefined,
       companies: enabledCompanies.length || undefined,
       admin: adminApprovals || undefined,
     };
-  }, [salesOrders, workOrders, purchaseOrders, materialPrices, shipments, invoices, customers, vendors, enabledCompanies.length, isRealAdmin]);
+  }, [salesOrders, workOrders, purchaseOrders, materialPrices, shipments, customsDeclarations, invoices, customers, vendors, enabledCompanies.length, isRealAdmin]);
 
   const activeNav = NAV_ITEMS.find((n) => n.key === activeModule) || NAV_ITEMS[0];
 
@@ -184,10 +198,7 @@ export function ErpShell() {
   ) => {
     const items = NAV_ITEMS.filter((i) => {
       if (i.group !== group) return false;
-      if (DEPARTMENT_MODULE_SET.has(i.key)) {
-        return isModuleEnabled(i.key as CompanyModuleKey);
-      }
-      return true;
+      return isNavModuleEnabled(i.key);
     });
     if (items.length === 0) return null;
     return (
@@ -389,9 +400,9 @@ export function ErpShell() {
       </div>
 
       <nav className={`flex-1 overflow-y-auto py-4 ${isCompact ? 'px-2' : 'px-3'} space-y-5`}>
-        {renderNavGroup('Overview', 'control', isCompact)}
-        {renderNavGroup('Operations', 'departments', isCompact)}
-        {renderNavGroup('Governance', 'system', isCompact)}
+        {renderNavGroup('Home', 'control', isCompact)}
+        {renderNavGroup('Departments', 'departments', isCompact)}
+        {renderNavGroup('Settings & Admin', 'system', isCompact)}
       </nav>
 
       <div className={`${isCompact ? 'p-2' : 'p-3'} border-t border-slate-200 space-y-2 shrink-0`}>
@@ -517,10 +528,10 @@ export function ErpShell() {
               )}
               <span className="hidden sm:inline whitespace-nowrap">
                 {activeNav.group === 'departments'
-                  ? 'Operations'
+                  ? 'Departments'
                   : activeNav.group === 'system'
-                    ? 'Governance'
-                    : 'ForgeLine ERP'}
+                    ? 'Settings & Admin'
+                    : 'Home'}
               </span>
               <span className="hidden sm:inline text-slate-300" aria-hidden="true">
                 /
@@ -589,6 +600,7 @@ export function ErpShell() {
           {activeModule === 'purchasing' && isModuleEnabled('purchasing') && <PurchasingModule />}
           {activeModule === 'production' && isModuleEnabled('production') && <ProductionModule />}
           {activeModule === 'logistics' && isModuleEnabled('logistics') && <LogisticsModule />}
+          {activeModule === 'kastam' && isModuleEnabled('logistics') && <KastamModule />}
           {activeModule === 'finance' && isModuleEnabled('finance') && <FinanceModule />}
           {activeModule === 'companies' && <CompaniesModule />}
           {activeModule === 'admin' && <AdminModule />}
