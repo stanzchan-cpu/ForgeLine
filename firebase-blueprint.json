@@ -163,7 +163,7 @@
     },
     "BOMItem": {
       "title": "BOMItem",
-      "description": "Engineering part master, multi-level bill of materials tree node, and structured routing operations.",
+      "description": "Item master covering End Products, Half-Finished items, and Buy Items (consumables, raw stock, purchased parts). Manufacturing fields may be empty for Buy Items.",
       "type": "object",
       "properties": {
         "itemCode": { "type": "string", "maxLength": 40 },
@@ -171,6 +171,15 @@
         "itemType": {
           "type": "string",
           "enum": ["Finished Machine", "Sub-Assembly", "Fabricated Part", "Purchased Component", "Raw Material"]
+        },
+        "buyCategory": {
+          "type": "string",
+          "enum": ["Production Material", "Consumable", "Production & Consumable", "Fixed Asset"]
+        },
+        "usefulLifeYears": { "type": "number" },
+        "depreciationMethod": {
+          "type": "string",
+          "enum": ["Straight-Line", "Declining Balance"]
         },
         "division": {
           "type": "string",

@@ -22,6 +22,7 @@ import { downloadCsv } from '../utils/exportCsv';
 import { buildPoMailtoUrl, generatePurchaseOrderPdf } from '../utils/poPdf';
 import {
   formatApprovalLimitSummary,
+  isBuyItemType,
   type CompanyCurrency,
   type MaterialPriceQuote,
   type PurchaseOrder,
@@ -30,6 +31,7 @@ import {
   type Vendor,
 } from '../types/erp';
 import { formatUserFriendlyError } from '../firebase/errors';
+import { inferItemType } from '../utils/bomTree';
 import { MaterialSourcingTab } from './MaterialSourcingTab';
 import {
   findEngineeringItemByCode,
@@ -163,6 +165,7 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
     () => findEngineeringItemByCode(poForm.itemCode, boms),
     [poForm.itemCode, boms],
   );
+  const isPoBuyItem = Boolean(matchedPoBom && isBuyItemType(inferItemType(matchedPoBom)));
 
   const filteredVendors = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -281,7 +284,7 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
       linkedPrId: pr.id,
       linkedPrNumber: pr.prNumber,
       itemCode: matchedBom ? matchedBom.itemCode : pr.itemCode,
-      materialDesc: matchedBom ? matchedBom.partName.slice(0, 180) : '',
+      materialDesc: matchedBom ? (pr.materialName.trim() || matchedBom.partName).slice(0, 180) : '',
       quantity: Math.max(1, pr.suggestedOrderQty),
       unitPrice: pr.estimatedUnitPrice,
       currency: pr.currency || defaultCurrency,
@@ -296,6 +299,7 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
     const eta = new Date();
     eta.setDate(eta.getDate() + Math.max(1, quote.leadTimeDays || 7));
     const matchedBom = findEngineeringItemByCode(quote.materialCode, boms);
+    const isBuy = Boolean(matchedBom && isBuyItemType(inferItemType(matchedBom)));
     setEditingPo(null);
     setConvertingPr(null);
     setPoForm({
@@ -305,7 +309,9 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
       linkedPrId: '',
       linkedPrNumber: '',
       itemCode: matchedBom ? matchedBom.itemCode : quote.materialCode,
-      materialDesc: matchedBom ? matchedBom.partName.slice(0, 180) : '',
+      materialDesc: matchedBom
+        ? (isBuy && quote.materialName.trim() ? quote.materialName : matchedBom.partName).slice(0, 180)
+        : '',
       quantity: Math.max(1, quote.moq || 1),
       unitPrice: quote.unitPrice,
       currency: quote.currency || defaultCurrency,
@@ -321,6 +327,9 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
     const prefixCode = p.materialDesc.split('—')[0]?.trim() || '';
     const prefixMatch = !directMatch && prefixCode ? findEngineeringItemByCode(prefixCode, boms) : undefined;
     const resolvedMatch = directMatch || prefixMatch;
+    const keepExistingDesc = Boolean(
+      resolvedMatch && (isBuyItemType(inferItemType(resolvedMatch)) || p.linkedPrId),
+    );
     setEditingPo(p);
     setConvertingPr(null);
     setPoForm({
@@ -330,7 +339,9 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
       linkedPrId: p.linkedPrId || '',
       linkedPrNumber: p.linkedPrNumber || '',
       itemCode: resolvedMatch ? resolvedMatch.itemCode : p.itemCode || '',
-      materialDesc: resolvedMatch ? resolvedMatch.partName.slice(0, 180) : '',
+      materialDesc: resolvedMatch
+        ? (keepExistingDesc && p.materialDesc.trim() ? p.materialDesc : resolvedMatch.partName).slice(0, 180)
+        : '',
       quantity: p.quantity,
       unitPrice: p.unitPrice,
       currency: p.currency || defaultCurrency,
@@ -370,6 +381,11 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
           ? 'Pending Approval'
           : poForm.status;
 
+      const allowCustomPoDesc = isBuyItemType(inferItemType(verifiedBom)) || Boolean(poForm.linkedPrId);
+      const finalPoDesc = allowCustomPoDesc
+        ? (poForm.materialDesc.trim() || verifiedBom.partName.trim()).slice(0, 180)
+        : verifiedBom.partName.trim().slice(0, 180);
+
       const payload: Record<string, unknown> = {
         vendorId: vendor.id,
         vendorName: vendor.companyName,
@@ -379,7 +395,7 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
         linkedPrId: poForm.linkedPrId || '',
         linkedPrNumber: poForm.linkedPrNumber || '',
         itemCode: verifiedBom.itemCode.trim().slice(0, 40),
-        materialDesc: verifiedBom.partName.trim().slice(0, 180),
+        materialDesc: finalPoDesc,
         quantity: qty,
         unitPrice,
         currency: poForm.currency,
@@ -1250,19 +1266,39 @@ export function PurchasingModule({ onOpenEngineering }: { onOpenEngineering?: ()
               }));
             }}
           />
-          <Field label="Material Description (Auto-filled from Engineering Item)" required>
+          <Field
+            label={
+              convertingPr
+                ? `Material Description (Copied from ${convertingPr.prNumber}${isPoBuyItem ? ' · Editable' : ''})`
+                : isPoBuyItem
+                  ? 'Material Description (Editable — e.g. color, size, or model)'
+                  : 'Material Description (Auto-filled from Engineering Item)'
+            }
+            required
+          >
             <input
               type="text"
               required
-              readOnly
+              readOnly={!isPoBuyItem}
               maxLength={180}
               value={poForm.materialDesc}
+              onChange={(e) => {
+                if (isPoBuyItem) {
+                  setPoForm((prev) => ({ ...prev, materialDesc: e.target.value }));
+                }
+              }}
               placeholder={
                 poForm.itemCode.trim()
-                  ? 'Waiting for valid Engineering Item code...'
+                  ? isPoBuyItem
+                    ? 'e.g. Marker Pen - Red'
+                    : 'Waiting for valid Engineering Item code...'
                   : 'Enter a Material Code above to auto-fill description'
               }
-              className={`${inputCls} bg-slate-50 text-slate-700 cursor-not-allowed`}
+              className={
+                isPoBuyItem
+                  ? inputCls
+                  : `${inputCls} bg-slate-50 text-slate-700 cursor-not-allowed`
+              }
             />
           </Field>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

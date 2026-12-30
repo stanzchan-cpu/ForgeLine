@@ -1,5 +1,5 @@
 import { AlertTriangle, CheckCircle2, ArrowRight } from 'lucide-react';
-import type { BOMItem } from '../types/erp';
+import { getBuyItemCategory, getSimpleItemCategory, type BOMItem } from '../types/erp';
 import { inferItemType } from '../utils/bomTree';
 import { Field, inputCls } from './ui/Primitives';
 
@@ -63,11 +63,15 @@ export function MaterialCodeLookupField({
           }`}
         />
         <datalist id={datalistId}>
-          {boms.map((b) => (
-            <option key={b.id} value={b.itemCode}>
-              {b.partName} ({inferItemType(b)})
-            </option>
-          ))}
+          {boms.map((b) => {
+            const cat = getSimpleItemCategory(inferItemType(b));
+            const label = cat === 'Buy Item' ? `Buy Item · ${getBuyItemCategory(b)}` : cat;
+            return (
+              <option key={b.id} value={b.itemCode}>
+                {b.partName} ({label})
+              </option>
+            );
+          })}
         </datalist>
       </Field>
 
@@ -91,10 +95,28 @@ export function MaterialCodeLookupField({
             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
           )}
           <div>
-            <span className="font-semibold">
-              Verified Engineering Item: <span className="font-mono">{matched.itemCode}</span>
-            </span>{' '}
-            · {inferItemType(matched)} · {matched.revision}
+            {(() => {
+              const cat = getSimpleItemCategory(inferItemType(matched));
+              const isBuy = cat === 'Buy Item';
+              const buyCat = getBuyItemCategory(matched);
+              return (
+                <>
+                  <span className="font-semibold">
+                    Verified Item: <span className="font-mono">{matched.itemCode}</span>
+                  </span>{' '}
+                  · {isBuy ? `Buy Item (${buyCat})` : cat}
+                  {isBuy && buyCat === 'Fixed Asset' && matched.usefulLifeYears
+                    ? ` · ${matched.usefulLifeYears}y ${matched.depreciationMethod || 'Straight-Line'}`
+                    : ''}
+                  {!isBuy && matched.revision ? ` · ${matched.revision}` : ''}
+                  {isBuy && (
+                    <span className="block text-emerald-800/80 mt-0.5">
+                      Buy Item: you can customize the description below (e.g. color, size, or model).
+                    </span>
+                  )}
+                </>
+              );
+            })()}
             {matched.status === 'Obsolete' && (
               <span className="block font-medium text-amber-800 mt-0.5">
                 Note: This item is marked Obsolete in Engineering. Confirm with Engineering before ordering.

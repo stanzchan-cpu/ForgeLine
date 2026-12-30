@@ -530,6 +530,62 @@ export const BOM_ITEM_TYPES: BOMItemType[] = [
   'Raw Material',
 ];
 
+export type SimpleItemCategory = 'End Product' | 'Half Finish' | 'Buy Item';
+
+export const SIMPLE_ITEM_CATEGORIES: SimpleItemCategory[] = [
+  'End Product',
+  'Half Finish',
+  'Buy Item',
+];
+
+export function getSimpleItemCategory(itemType?: BOMItemType): SimpleItemCategory {
+  if (itemType === 'Purchased Component' || itemType === 'Raw Material') return 'Buy Item';
+  if (itemType === 'Sub-Assembly' || itemType === 'Fabricated Part') return 'Half Finish';
+  return 'End Product';
+}
+
+export type BuyItemCategory =
+  | 'Production Material'
+  | 'Consumable'
+  | 'Fixed Asset';
+
+export const BUY_ITEM_CATEGORIES: {
+  value: BuyItemCategory;
+  label: string;
+  hint: string;
+}[] = [
+  {
+    value: 'Production Material',
+    label: 'Production Material',
+    hint: 'Used in production (parts, raw materials, tape, glue, screws)',
+  },
+  {
+    value: 'Consumable',
+    label: 'Consumable',
+    hint: 'General supplies not in finished goods (marker pen, dust bin, sweeper)',
+  },
+  {
+    value: 'Fixed Asset',
+    label: 'Fixed Asset',
+    hint: 'Long-term equipment with depreciation (computer, machine, tools)',
+  },
+];
+
+export type DepreciationMethod = 'Straight-Line' | 'Declining Balance';
+
+export function getBuyItemCategory(item?: {
+  buyCategory?: string;
+  itemType?: BOMItemType;
+}): BuyItemCategory {
+  if (item?.buyCategory === 'Consumable') return 'Consumable';
+  if (item?.buyCategory === 'Fixed Asset') return 'Fixed Asset';
+  return 'Production Material';
+}
+
+export function isBuyItemType(itemType?: BOMItemType): boolean {
+  return getSimpleItemCategory(itemType) === 'Buy Item';
+}
+
 export interface BOMComponent {
   id: string;
   childBomId?: string;
@@ -559,6 +615,9 @@ export interface BOMItem extends BaseRecord {
   itemCode: string;
   partName: string;
   itemType?: BOMItemType;
+  buyCategory?: BuyItemCategory;
+  usefulLifeYears?: number;
+  depreciationMethod?: DepreciationMethod;
   division: Division;
   material: string;
   revision: string;

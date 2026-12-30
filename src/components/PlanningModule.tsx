@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Plus, Pencil, Trash2, CalendarCheck, Search, History, GitBranch, AlertTriangle, ClipboardList, ArrowRight } from 'lucide-react';
 import { generateDocId, useErp } from '../context/ErpContext';
 import {
+  isBuyItemType,
   type CompanyCurrency,
   type Division,
   type SalesOrder,
@@ -10,7 +11,7 @@ import {
   type WorkOrderStatus,
 } from '../types/erp';
 import { formatUserFriendlyError } from '../firebase/errors';
-import type { SubAssemblyRequirementRow } from '../utils/bomTree';
+import { inferItemType, type SubAssemblyRequirementRow } from '../utils/bomTree';
 import { combineWorkOrderRemarks } from '../utils/leadTimeCheck';
 import {
   computeMaterialDemandPrompts,
@@ -222,6 +223,7 @@ export function PlanningModule({ onOpenEngineering }: { onOpenEngineering?: () =
     () => findEngineeringItemByCode(prForm.itemCode, boms),
     [prForm.itemCode, boms],
   );
+  const isPrBuyItem = Boolean(matchedPrBom && isBuyItemType(inferItemType(matchedPrBom)));
 
   const openManualPr = () => {
     const defaultReqDate = new Date();
@@ -294,13 +296,17 @@ export function PlanningModule({ onOpenEngineering }: { onOpenEngineering?: () =
       const orderBy = subtractDaysIso(prForm.requiredDate, leadDays);
       const selectedVendor = vendors.find((v) => v.id === prForm.preferredVendorId);
       const finalPrNumber = await consumeDocumentNumber('purchaseRequisition', prForm.prNumber);
+      const verifiedIsBuy = isBuyItemType(inferItemType(verifiedBom));
+      const finalMaterialName = verifiedIsBuy
+        ? (prForm.materialName.trim() || verifiedBom.partName.trim()).slice(0, 160)
+        : verifiedBom.partName.trim().slice(0, 160);
       await createRecord('purchaseRequisitions', generateDocId('pr'), {
         prNumber: finalPrNumber.trim().slice(0, 40),
         linkedWoId: prForm.linkedWoId.trim().slice(0, 128),
         linkedWoNumber: prForm.linkedWoNumber.trim().slice(0, 40),
         salesOrderNumber: prForm.salesOrderNumber.trim().slice(0, 40),
         itemCode: verifiedBom.itemCode.trim().slice(0, 40),
-        materialName: verifiedBom.partName.trim().slice(0, 160),
+        materialName: finalMaterialName,
         uom: prForm.uom.trim().slice(0, 16) || 'PCS',
         requiredQty: Math.max(0, Number(prForm.requiredQty) || 0),
         suggestedOrderQty: qty,
@@ -1458,18 +1464,37 @@ export function PlanningModule({ onOpenEngineering }: { onOpenEngineering?: () =
               }
             }}
           />
-          <Field label="Material Description (Auto-filled from Engineering Item)" required>
+          <Field
+            label={
+              isPrBuyItem
+                ? 'Material Description (Editable — e.g. color, size, or model)'
+                : 'Material Description (Auto-filled from Engineering Item)'
+            }
+            required
+          >
             <input
               type="text"
               required
-              readOnly
+              readOnly={!isPrBuyItem}
+              maxLength={160}
               value={prForm.materialName}
+              onChange={(e) => {
+                if (isPrBuyItem) {
+                  setPrForm((prev) => ({ ...prev, materialName: e.target.value }));
+                }
+              }}
               placeholder={
                 prForm.itemCode.trim()
-                  ? 'Waiting for valid Engineering Item code...'
+                  ? isPrBuyItem
+                    ? 'e.g. Marker Pen - Red'
+                    : 'Waiting for valid Engineering Item code...'
                   : 'Enter a Material Code above to auto-fill description'
               }
-              className={`${inputCls} bg-slate-50 text-slate-700 cursor-not-allowed`}
+              className={
+                isPrBuyItem
+                  ? inputCls
+                  : `${inputCls} bg-slate-50 text-slate-700 cursor-not-allowed`
+              }
             />
           </Field>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

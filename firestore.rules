@@ -420,16 +420,19 @@ service cloud.firestore {
 
     function isValidBOM(data) {
       return data.keys().hasAll(['itemCode', 'partName', 'division', 'material', 'revision', 'drawingRef', 'routingSteps', 'unitCost', 'sellingPrice', 'leadTimeDays', 'componentsCount', 'status', 'ownerId', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['itemCode', 'partName', 'itemType', 'division', 'material', 'revision', 'drawingRef', 'routingSteps', 'components', 'routingOperations', 'unitCost', 'sellingPrice', 'leadTimeDays', 'componentsCount', 'status', 'companyId', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['itemCode', 'partName', 'itemType', 'buyCategory', 'usefulLifeYears', 'depreciationMethod', 'division', 'material', 'revision', 'drawingRef', 'routingSteps', 'components', 'routingOperations', 'unitCost', 'sellingPrice', 'leadTimeDays', 'componentsCount', 'status', 'companyId', 'ownerId', 'createdAt', 'updatedAt'])
         && (!('companyId' in data) || isBoundedString(data.companyId, 0, 128))
         && isBoundedString(data.itemCode, 1, 40)
         && isBoundedString(data.partName, 1, 160)
         && (!('itemType' in data) || data.itemType in ['Finished Machine', 'Sub-Assembly', 'Fabricated Part', 'Purchased Component', 'Raw Material'])
+        && (!('buyCategory' in data) || data.buyCategory in ['Production Material', 'Consumable', 'Production & Consumable', 'Fixed Asset'])
+        && (!('usefulLifeYears' in data) || (isNonNegNumber(data.usefulLifeYears) && data.usefulLifeYears <= 100))
+        && (!('depreciationMethod' in data) || data.depreciationMethod in ['Straight-Line', 'Declining Balance'])
         && isValidDivision(data.division)
-        && isBoundedString(data.material, 1, 100)
-        && isBoundedString(data.revision, 1, 16)
-        && isBoundedString(data.drawingRef, 1, 60)
-        && isBoundedString(data.routingSteps, 1, 240)
+        && isBoundedString(data.material, 0, 100)
+        && isBoundedString(data.revision, 0, 16)
+        && isBoundedString(data.drawingRef, 0, 60)
+        && isBoundedString(data.routingSteps, 0, 240)
         && (!('components' in data) || (data.components is list && data.components.size() <= 50 && (data.components.size() == 0 || (data.components[0] is map && 'itemCode' in data.components[0] && 'qtyPer' in data.components[0]))))
         && (!('routingOperations' in data) || (data.routingOperations is list && data.routingOperations.size() <= 30 && (data.routingOperations.size() == 0 || (data.routingOperations[0] is map && 'seq' in data.routingOperations[0] && 'operation' in data.routingOperations[0]))))
         && isNonNegNumber(data.unitCost)
@@ -1032,7 +1035,7 @@ service cloud.firestore {
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && validUpdateTimestamp(incoming())
-        && incoming().diff(existing()).affectedKeys().hasOnly(['itemCode', 'partName', 'itemType', 'division', 'material', 'revision', 'drawingRef', 'routingSteps', 'components', 'routingOperations', 'unitCost', 'sellingPrice', 'leadTimeDays', 'componentsCount', 'status', 'updatedAt'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['itemCode', 'partName', 'itemType', 'buyCategory', 'usefulLifeYears', 'depreciationMethod', 'division', 'material', 'revision', 'drawingRef', 'routingSteps', 'components', 'routingOperations', 'unitCost', 'sellingPrice', 'leadTimeDays', 'componentsCount', 'status', 'updatedAt'])
         && (isAdmin() || hasMasterPermission('boms'));
       allow delete: if isValidId(bomId) && canAccessRecordData(existing()) && (isAdmin() || hasMasterPermission('boms'));
     }

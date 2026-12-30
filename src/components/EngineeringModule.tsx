@@ -12,12 +12,18 @@ import {
 } from 'lucide-react';
 import { generateDocId, useErp } from '../context/ErpContext';
 import {
-  BOM_ITEM_TYPES,
+  BUY_ITEM_CATEGORIES,
+  getBuyItemCategory,
+  getSimpleItemCategory,
+  SIMPLE_ITEM_CATEGORIES,
   type BOMComponent,
   type BOMItem,
   type BOMItemType,
+  type BuyItemCategory,
+  type DepreciationMethod,
   type Division,
   type RoutingOperation,
+  type SimpleItemCategory,
 } from '../types/erp';
 import { formatUserFriendlyError } from '../firebase/errors';
 import {
@@ -65,11 +71,12 @@ export function EngineeringModule() {
   const [historyTarget, setHistoryTarget] = useState<BOMItem | null>(null);
   const [search, setSearch] = useState('');
   const [divisionFilter, setDivisionFilter] = useState<'All' | Division>('All');
-  const [typeFilter, setTypeFilter] = useState<'All' | BOMItemType>('All');
+  const [categoryFilter, setCategoryFilter] = useState<string>('All');
   const [upgrading, setUpgrading] = useState(false);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [modalTab, setModalTab] = useState<'details' | 'components' | 'routing'>('details');
+  const [showOptionalBuyDetails, setShowOptionalBuyDetails] = useState(false);
   const [editing, setEditing] = useState<BOMItem | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -77,6 +84,9 @@ export function EngineeringModule() {
     itemCode: '',
     partName: '',
     itemType: 'Finished Machine' as BOMItemType,
+    buyCategory: 'Consumable' as BuyItemCategory,
+    usefulLifeYears: 5,
+    depreciationMethod: 'Straight-Line' as DepreciationMethod,
     division: activeDivisions[0] as Division,
     material: '',
     revision: 'Rev A',
@@ -144,7 +154,15 @@ export function EngineeringModule() {
     const q = search.trim().toLowerCase();
     return boms.filter((b) => {
       if (divisionFilter !== 'All' && b.division !== divisionFilter) return false;
-      if (typeFilter !== 'All' && inferItemType(b) !== typeFilter) return false;
+      if (categoryFilter !== 'All') {
+        const cat = getSimpleItemCategory(inferItemType(b));
+        if (categoryFilter.startsWith('BUY:')) {
+          const targetBuy = categoryFilter.slice(4) as BuyItemCategory;
+          if (cat !== 'Buy Item' || getBuyItemCategory(b) !== targetBuy) return false;
+        } else if (cat !== categoryFilter) {
+          return false;
+        }
+      }
       if (!q) return true;
       return (
         b.itemCode.toLowerCase().includes(q) ||
@@ -153,7 +171,10 @@ export function EngineeringModule() {
         b.drawingRef.toLowerCase().includes(q)
       );
     });
-  }, [boms, search, divisionFilter, typeFilter]);
+  }, [boms, search, divisionFilter, categoryFilter]);
+
+  const formCategory = getSimpleItemCategory(form.itemType);
+  const isBuyItem = formCategory === 'Buy Item';
 
   const liveRollup = useMemo(() => {
     const fakeBom: BOMItem = {
@@ -185,49 +206,83 @@ export function EngineeringModule() {
 
   const openNew = () => {
     const defaultDiv = activeDivisions[0];
-    const defaultWc = workCenters.find((w) => w.division === defaultDiv) || workCenters[0];
     setEditing(null);
     setModalTab('details');
+    setShowOptionalBuyDetails(false);
     setCompPickId('');
     setForm({
-      itemCode: `SA-ASM-${100 + boms.length}`,
+      itemCode: `BUY-${100 + boms.length}`,
       partName: '',
-      itemType: 'Sub-Assembly',
+      itemType: 'Purchased Component',
+      buyCategory: 'Consumable',
+      usefulLifeYears: 5,
+      depreciationMethod: 'Straight-Line',
       division: defaultDiv,
-      material: 'Multi-Component Assembly',
-      revision: 'Rev A',
+      material: '',
+      revision: '',
       drawingRef: '',
-      routingSteps: 'Mechanical Fit → Wire Harness → QC Inspect',
+      routingSteps: '',
       unitCost: 0,
-      sellingPrice: 1200,
-      leadTimeDays: 14,
+      sellingPrice: 0,
+      leadTimeDays: 7,
       componentsCount: 0,
-      status: 'Draft',
+      status: 'Released',
       components: [],
-      routingOperations: [
-        {
-          id: generateDocId('op'),
-          seq: 10,
-          operation: 'Sub-Assembly Build',
-          workCenter: defaultWc?.name || 'Primary Cell',
-          division: defaultDiv,
-          setupHrs: 1,
-          runHrsPerUnit: 2,
-          qcRequired: true,
-        },
-      ],
+      routingOperations: [],
     });
     setModalOpen(true);
   };
 
+  const selectSimpleCategory = (cat: SimpleItemCategory) => {
+    if (cat === 'Buy Item') {
+      setModalTab('details');
+      setForm((prev) => ({
+        ...prev,
+        itemType:
+          prev.itemType === 'Raw Material' ? 'Raw Material' : 'Purchased Component',
+        itemCode:
+          !editing && /^(EP|HF|SA-ASM)-/.test(prev.itemCode)
+            ? `BUY-${100 + boms.length}`
+            : prev.itemCode,
+        status: !editing ? 'Released' : prev.status,
+      }));
+    } else if (cat === 'Half Finish') {
+      setForm((prev) => ({
+        ...prev,
+        itemType:
+          prev.itemType === 'Fabricated Part' ? 'Fabricated Part' : 'Sub-Assembly',
+        itemCode:
+          !editing && /^(BUY|EP|SA-ASM)-/.test(prev.itemCode)
+            ? `HF-${100 + boms.length}`
+            : prev.itemCode,
+        revision: prev.revision || 'Rev A',
+      }));
+    } else {
+      setForm((prev) => ({
+        ...prev,
+        itemType: 'Finished Machine',
+        itemCode:
+          !editing && /^(BUY|HF|SA-ASM)-/.test(prev.itemCode)
+            ? `EP-${100 + boms.length}`
+            : prev.itemCode,
+        revision: prev.revision || 'Rev A',
+      }));
+    }
+  };
+
   const openEdit = (b: BOMItem) => {
+    const resolvedType = inferItemType(b);
     setEditing(b);
     setModalTab('details');
+    setShowOptionalBuyDetails(false);
     setCompPickId('');
     setForm({
       itemCode: b.itemCode,
       partName: b.partName,
-      itemType: inferItemType(b),
+      itemType: resolvedType,
+      buyCategory: getBuyItemCategory(b),
+      usefulLifeYears: typeof b.usefulLifeYears === 'number' ? b.usefulLifeYears : 5,
+      depreciationMethod: b.depreciationMethod || 'Straight-Line',
       division: b.division,
       material: b.material,
       revision: b.revision,
@@ -407,48 +462,54 @@ export function EngineeringModule() {
     e.preventDefault();
     setSaving(true);
     try {
-      const cleanOps = form.routingOperations
-        .filter((o) => o.operation.trim().length > 0)
-        .map((o, idx) => ({
-          id: o.id || generateDocId('op'),
-          seq: Number(o.seq) > 0 ? Number(o.seq) : (idx + 1) * 10,
-          operation: o.operation.trim().slice(0, 120),
-          workCenter: o.workCenter.trim().slice(0, 120) || 'Primary Cell',
-          division: o.division,
-          setupHrs: Math.max(0, Number(o.setupHrs) || 0),
-          runHrsPerUnit: Math.max(0, Number(o.runHrsPerUnit) || 0),
-          qcRequired: Boolean(o.qcRequired),
-          notes: (o.notes || '').trim().slice(0, 160),
-        }));
+      const buyMode = getSimpleItemCategory(form.itemType) === 'Buy Item';
+      const cleanOps = buyMode
+        ? []
+        : form.routingOperations
+            .filter((o) => o.operation.trim().length > 0)
+            .map((o, idx) => ({
+              id: o.id || generateDocId('op'),
+              seq: Number(o.seq) > 0 ? Number(o.seq) : (idx + 1) * 10,
+              operation: o.operation.trim().slice(0, 120),
+              workCenter: o.workCenter.trim().slice(0, 120) || 'Primary Cell',
+              division: o.division,
+              setupHrs: Math.max(0, Number(o.setupHrs) || 0),
+              runHrsPerUnit: Math.max(0, Number(o.runHrsPerUnit) || 0),
+              qcRequired: Boolean(o.qcRequired),
+              notes: (o.notes || '').trim().slice(0, 160),
+            }));
 
-      const cleanComps = form.components.map((c) => ({
-        id: c.id || generateDocId('cmp'),
-        ...(c.childBomId ? { childBomId: c.childBomId } : {}),
-        itemCode: c.itemCode.trim().slice(0, 40),
-        partName: c.partName.trim().slice(0, 140),
-        itemType: c.itemType,
-        qtyPer: Math.max(0.01, Number(c.qtyPer) || 1),
-        uom: c.uom.trim().slice(0, 16) || 'pcs',
-        unitCost: Math.max(0, Number(c.unitCost) || 0),
-        scrapPct: Math.min(50, Math.max(0, Number(c.scrapPct) || 0)),
-        refDesignator: (c.refDesignator || '').trim().slice(0, 40),
-      }));
+      const cleanComps = buyMode
+        ? []
+        : form.components.map((c) => ({
+            id: c.id || generateDocId('cmp'),
+            ...(c.childBomId ? { childBomId: c.childBomId } : {}),
+            itemCode: c.itemCode.trim().slice(0, 40),
+            partName: c.partName.trim().slice(0, 140),
+            itemType: c.itemType,
+            qtyPer: Math.max(0.01, Number(c.qtyPer) || 1),
+            uom: c.uom.trim().slice(0, 16) || 'pcs',
+            unitCost: Math.max(0, Number(c.unitCost) || 0),
+            scrapPct: Math.min(50, Math.max(0, Number(c.scrapPct) || 0)),
+            refDesignator: (c.refDesignator || '').trim().slice(0, 40),
+          }));
 
-      const routingSummary =
-        cleanOps.length > 0
+      const routingSummary = buyMode
+        ? ''
+        : cleanOps.length > 0
           ? formatRoutingSummary(cleanOps)
-          : form.routingSteps.trim().slice(0, 240) || 'Standard Routing';
+          : form.routingSteps.trim().slice(0, 240);
 
       const stdUnitCost =
-        cleanComps.length > 0 || cleanOps.length > 0
+        !buyMode && (cleanComps.length > 0 || cleanOps.length > 0)
           ? Math.max(0, liveRollup.totalUnitCost)
           : Math.max(0, Number(form.unitCost) || 0);
 
-      const payload = {
+      const payload: Record<string, unknown> = {
         itemCode: form.itemCode.trim().slice(0, 40),
         partName: form.partName.trim().slice(0, 160),
         itemType: form.itemType,
-        division: form.division,
+        division: form.division || activeDivisions[0],
         material: form.material.trim().slice(0, 100),
         revision: form.revision.trim().slice(0, 16),
         drawingRef: form.drawingRef.trim().slice(0, 60),
@@ -456,18 +517,27 @@ export function EngineeringModule() {
         components: cleanComps,
         routingOperations: cleanOps,
         unitCost: stdUnitCost,
-        sellingPrice: Math.max(0, Number(form.sellingPrice) || 0),
+        sellingPrice: buyMode ? 0 : Math.max(0, Number(form.sellingPrice) || 0),
         leadTimeDays: Math.max(0, Number(form.leadTimeDays) || 0),
-        componentsCount: cleanComps.length > 0 ? cleanComps.length : Math.max(0, Number(form.componentsCount) || 0),
+        componentsCount: buyMode ? 0 : cleanComps.length > 0 ? cleanComps.length : Math.max(0, Number(form.componentsCount) || 0),
         status: form.status,
       };
+      if (buyMode) {
+        payload.buyCategory = form.buyCategory;
+        if (form.buyCategory === 'Fixed Asset') {
+          payload.usefulLifeYears = Math.min(100, Math.max(0, Number(form.usefulLifeYears) || 0));
+          payload.depreciationMethod = form.depreciationMethod;
+        } else if (editing && typeof editing.usefulLifeYears === 'number') {
+          payload.usefulLifeYears = 0;
+        }
+      }
 
       if (editing) {
         await updateRecord('boms', editing.id, payload);
-        notify('success', `Updated BOM ${payload.itemCode}.`);
+        notify('success', `Updated item ${payload.itemCode}.`);
       } else {
         await createRecord('boms', generateDocId('bom'), payload);
-        notify('success', `Created BOM ${payload.itemCode}.`);
+        notify('success', `Added ${getSimpleItemCategory(form.itemType)} ${payload.itemCode}.`);
       }
       setModalOpen(false);
     } catch (err) {
@@ -481,9 +551,9 @@ export function EngineeringModule() {
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Engineering</h1>
+          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Items &amp; Engineering</h1>
           <p className="text-sm text-slate-500 mt-1">
-            Multi-level machine assemblies, reusable sub-assemblies, CAD revisions, and structured routing operations.
+            Manage End Products, Half-Finished items, and Buy Items (consumables, raw stock, and purchased parts).
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
@@ -501,7 +571,7 @@ export function EngineeringModule() {
           {editable && (
             <button type="button" onClick={openNew} className={btnPrimary}>
               <Plus className="w-3.5 h-3.5" />
-              Add Item / BOM
+              Add Item
             </button>
           )}
         </div>
@@ -534,14 +604,21 @@ export function EngineeringModule() {
               />
             </div>
             <select
-              value={typeFilter}
-              onChange={(e) => setTypeFilter(e.target.value as 'All' | BOMItemType)}
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
               className="px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
             >
-              <option value="All">All Levels / Types</option>
-              {BOM_ITEM_TYPES.map((t) => (
-                <option key={t} value={t}>{t}</option>
+              <option value="All">All Categories</option>
+              {SIMPLE_ITEM_CATEGORIES.map((cat) => (
+                <option key={cat} value={cat}>{cat}</option>
               ))}
+              <optgroup label="Buy Item Usage">
+                {BUY_ITEM_CATEGORIES.map((bc) => (
+                  <option key={bc.value} value={`BUY:${bc.value}`}>
+                    {bc.label}
+                  </option>
+                ))}
+              </optgroup>
             </select>
             <select
               value={divisionFilter}
@@ -650,60 +727,89 @@ export function EngineeringModule() {
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
                 {filtered.map((b) => {
-                  const rolled = buildBomTree(b, boms, workCenters, inventory, 1);
-                  const effectiveCost = rolled.totalUnitCost;
+                  const itemType = inferItemType(b);
+                  const simpleCat = getSimpleItemCategory(itemType);
+                  const isBuy = simpleCat === 'Buy Item';
+                  const rolled = isBuy ? null : buildBomTree(b, boms, workCenters, inventory, 1);
+                  const effectiveCost = isBuy ? b.unitCost : rolled!.totalUnitCost;
                   const marginPct =
-                    b.sellingPrice > 0
+                    !isBuy && b.sellingPrice > 0
                       ? (((b.sellingPrice - effectiveCost) / b.sellingPrice) * 100).toFixed(1)
-                      : '0.0';
+                      : null;
                   const opsCount = b.routingOperations?.length ?? 0;
                   const compCount = b.components?.length ?? b.componentsCount;
-                  const itemType = inferItemType(b);
                   return (
                     <tr key={b.id} className="hover:bg-slate-50 transition-colors">
                       <td className="py-3 px-4 font-mono font-medium text-slate-900 whitespace-nowrap">
                         {b.itemCode}
-                        <span className="text-slate-400 ml-1.5">{b.revision}</span>
+                        {!isBuy && b.revision && (
+                          <span className="text-slate-400 ml-1.5">{b.revision}</span>
+                        )}
                       </td>
                       <td className="py-3 px-4">
                         <div className="font-medium text-slate-900">{b.partName}</div>
                         <div className="text-[11px] text-slate-500">
-                          {itemType} · {compCount} children · {b.drawingRef}
+                          {isBuy
+                            ? (() => {
+                                const bc = getBuyItemCategory(b);
+                                const depNote =
+                                  bc === 'Fixed Asset' && b.usefulLifeYears
+                                    ? ` · ${b.usefulLifeYears}y ${b.depreciationMethod || 'Straight-Line'}`
+                                    : '';
+                                return `Buy Item · ${bc}${depNote}${b.material ? ` · ${b.material}` : ''}`;
+                              })()
+                            : `${simpleCat} · ${compCount} children${b.drawingRef ? ` · ${b.drawingRef}` : ''}`}
                         </div>
                       </td>
-                      <td className="py-3 px-4 text-slate-600 whitespace-nowrap">{b.division}</td>
+                      <td className="py-3 px-4 text-slate-600 whitespace-nowrap">
+                        {isBuy ? <span className="text-slate-400">—</span> : b.division}
+                      </td>
                       <td className="py-3 px-4 max-w-[240px]">
-                        <div className="text-slate-800 truncate">{b.routingSteps}</div>
-                        <div className="text-[11px] text-slate-500 font-mono">
-                          {opsCount > 0 ? `${opsCount} ops · ${rolled.routingHrsPerUnit}h/u` : b.material}
-                        </div>
+                        {isBuy ? (
+                          <div className="text-slate-400">
+                            {b.leadTimeDays > 0 ? `Lead ${b.leadTimeDays}d` : '—'}
+                          </div>
+                        ) : (
+                          <>
+                            <div className="text-slate-800 truncate">{b.routingSteps || '—'}</div>
+                            <div className="text-[11px] text-slate-500 font-mono">
+                              {opsCount > 0 ? `${opsCount} ops · ${rolled!.routingHrsPerUnit}h/u` : b.material || '—'}
+                            </div>
+                          </>
+                        )}
                       </td>
                       <td className="py-3 px-4 font-mono tabular-nums text-right text-slate-700 whitespace-nowrap">
                         {formatCurrency(effectiveCost)}
                       </td>
                       <td className="py-3 px-4 font-mono tabular-nums text-right text-slate-900 whitespace-nowrap">
-                        {formatCurrency(b.sellingPrice)}
+                        {isBuy && b.sellingPrice <= 0 ? (
+                          <span className="text-slate-400">—</span>
+                        ) : (
+                          formatCurrency(b.sellingPrice)
+                        )}
                       </td>
                       <td
                         className={`py-3 px-4 font-mono tabular-nums text-right whitespace-nowrap ${
-                          Number(marginPct) < 20 ? 'text-amber-700' : 'text-slate-700'
+                          marginPct !== null && Number(marginPct) < 20 ? 'text-amber-700' : 'text-slate-700'
                         }`}
                       >
-                        {marginPct}%
+                        {marginPct !== null ? `${marginPct}%` : <span className="text-slate-400">—</span>}
                       </td>
                       <td className="py-3 px-4">
                         <StatusText status={b.status} />
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => openExplorer(b.id)}
-                            className="p-1.5 text-[#1D4ED8] hover:bg-blue-50 rounded cursor-pointer"
-                            title="Open multi-level BOM tree & routing"
-                          >
-                            <GitBranch className="w-3.5 h-3.5" />
-                          </button>
+                          {!isBuy && (
+                            <button
+                              type="button"
+                              onClick={() => openExplorer(b.id)}
+                              className="p-1.5 text-[#1D4ED8] hover:bg-blue-50 rounded cursor-pointer"
+                              title="Open multi-level BOM tree & routing"
+                            >
+                              <GitBranch className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => setHistoryTarget(b)}
@@ -747,33 +853,284 @@ export function EngineeringModule() {
         </div>
       )}
 
-      {/* Multi-Tab BOM & Routing Editor Modal */}
+      {/* Multi-Tab Item / BOM Editor Modal */}
       <Modal
         open={modalOpen}
-        title={editing ? `Edit ${editing.itemCode} — ${editing.partName}` : 'New Assembly / Item & Routing'}
-        subtitle="Only authorized editors granted Items & BOMs access by Admin can edit. Changes are audit logged."
+        title={
+          editing
+            ? `Edit ${editing.itemCode} — ${editing.partName}`
+            : `New ${formCategory}`
+        }
+        subtitle={
+          isBuyItem
+            ? 'Quick entry for purchased parts, raw materials, consumables, or office supplies (only Code and Name are required).'
+            : 'Define manufacturing items with optional BOM components, CAD drawings, and routing steps.'
+        }
         onClose={() => setModalOpen(false)}
-        maxWidth="max-w-4xl"
+        maxWidth={isBuyItem ? 'max-w-2xl' : 'max-w-4xl'}
       >
         <form onSubmit={(e) => void handleSave(e)} className="space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <ModuleTabs
-              tabs={[
-                { key: 'details', label: 'Details' },
-                { key: 'components', label: 'BOM Components', count: form.components.length },
-                { key: 'routing', label: 'Routing Operations', count: form.routingOperations.length },
-              ]}
-              active={modalTab}
-              onChange={(k) => setModalTab(k as 'details' | 'components' | 'routing')}
-            />
-            <div className="text-xs font-mono tabular-nums text-slate-600">
-              Rolled Cost: <strong className="text-slate-900">{formatCurrency(liveRollup.totalUnitCost)}</strong>
-              <span className="text-slate-400 mx-1.5">|</span>
-              Mat {formatCurrency(liveRollup.materialUnitCost)} + Ops {formatCurrency(liveRollup.routingUnitCost)}
-            </div>
+          {/* Simplified 3-Choice Item Category Selector */}
+          <div className="grid grid-cols-3 gap-2">
+            {(
+              [
+                {
+                  key: 'End Product' as SimpleItemCategory,
+                  desc: 'Finished goods to sell',
+                },
+                {
+                  key: 'Half Finish' as SimpleItemCategory,
+                  desc: 'Sub-assembly / WIP part',
+                },
+                {
+                  key: 'Buy Item' as SimpleItemCategory,
+                  desc: 'Purchased / supplies / raw',
+                },
+              ]
+            ).map((opt) => {
+              const active = formCategory === opt.key;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => selectSimpleCategory(opt.key)}
+                  className={`text-left px-3 py-2.5 rounded-lg border transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-blue-50 border-[#1D4ED8] text-[#1D4ED8]'
+                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <p className="text-xs font-semibold leading-tight">{opt.key}</p>
+                  <p
+                    className={`text-[10px] mt-0.5 leading-tight ${
+                      active ? 'text-blue-700/80' : 'text-slate-500'
+                    }`}
+                  >
+                    {opt.desc}
+                  </p>
+                </button>
+              );
+            })}
           </div>
 
-          {modalTab === 'details' && (
+          {!isBuyItem && (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <ModuleTabs
+                tabs={[
+                  { key: 'details', label: 'Details' },
+                  { key: 'components', label: 'BOM Components', count: form.components.length },
+                  { key: 'routing', label: 'Routing Operations', count: form.routingOperations.length },
+                ]}
+                active={modalTab}
+                onChange={(k) => setModalTab(k as 'details' | 'components' | 'routing')}
+              />
+              <div className="text-xs font-mono tabular-nums text-slate-600">
+                Rolled Cost: <strong className="text-slate-900">{formatCurrency(liveRollup.totalUnitCost)}</strong>
+                <span className="text-slate-400 mx-1.5">|</span>
+                Mat {formatCurrency(liveRollup.materialUnitCost)} + Ops {formatCurrency(liveRollup.routingUnitCost)}
+              </div>
+            </div>
+          )}
+
+          {(isBuyItem || modalTab === 'details') && isBuyItem && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <Field label="Item Code" required>
+                  <input
+                    type="text"
+                    required
+                    value={form.itemCode}
+                    onChange={(e) => setForm({ ...form, itemCode: e.target.value })}
+                    placeholder="e.g. BUY-MRK-01"
+                    className={`${inputCls} font-mono`}
+                  />
+                </Field>
+                <Field label="Usage / Purpose" required>
+                  <select
+                    value={form.buyCategory}
+                    onChange={(e) => {
+                      const nextBuy = e.target.value as BuyItemCategory;
+                      setForm((prev) => ({
+                        ...prev,
+                        buyCategory: nextBuy,
+                        itemType:
+                          nextBuy === 'Consumable' || nextBuy === 'Fixed Asset'
+                            ? 'Purchased Component'
+                            : prev.itemType === 'Raw Material'
+                              ? 'Raw Material'
+                              : 'Purchased Component',
+                      }));
+                    }}
+                    className={inputCls}
+                  >
+                    {BUY_ITEM_CATEGORIES.map((bc) => (
+                      <option key={bc.value} value={bc.value}>
+                        {bc.label}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="Status">
+                  <select
+                    value={form.status}
+                    onChange={(e) => setForm({ ...form, status: e.target.value as BOMItem['status'] })}
+                    className={inputCls}
+                  >
+                    <option value="Released">Released (Ready to Order)</option>
+                    <option value="Draft">Draft</option>
+                    <option value="Obsolete">Obsolete</option>
+                  </select>
+                </Field>
+              </div>
+              <p className="text-[11px] text-slate-500 -mt-2">
+                {BUY_ITEM_CATEGORIES.find((b) => b.value === form.buyCategory)?.hint}
+                {' · '}Description can also be adjusted per PR/PO (e.g. color or model).
+              </p>
+              <Field label="Item Name / Description" required>
+                <input
+                  type="text"
+                  required
+                  value={form.partName}
+                  onChange={(e) => setForm({ ...form, partName: e.target.value })}
+                  placeholder={
+                    form.buyCategory === 'Fixed Asset'
+                      ? 'e.g. Office Laptop, Air Compressor, Packaging Machine'
+                      : form.buyCategory === 'Consumable'
+                        ? 'e.g. Marker Pen, Dust Bin, Sweeper, Safety Gloves'
+                        : 'e.g. Cutting Oil, Aluminum Bar, Packaging Tape'
+                  }
+                  className={inputCls}
+                />
+              </Field>
+              {form.buyCategory === 'Production Material' && (
+                <Field label="Material Classification">
+                  <select
+                    value={form.itemType === 'Raw Material' ? 'Raw Material' : 'Purchased Component'}
+                    onChange={(e) => setForm({ ...form, itemType: e.target.value as BOMItemType })}
+                    className={inputCls}
+                  >
+                    <option value="Purchased Component">Purchased Part / Component</option>
+                    <option value="Raw Material">Raw Material</option>
+                  </select>
+                </Field>
+              )}
+              {form.buyCategory === 'Fixed Asset' && (
+                <div className="p-3.5 rounded-lg border border-blue-200 bg-blue-50/50 space-y-3">
+                  <p className="text-xs font-semibold text-slate-900">Asset Depreciation Settings</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <Field label="Useful Life (Years)">
+                      <input
+                        type="number"
+                        min={1}
+                        max={100}
+                        value={form.usefulLifeYears}
+                        onChange={(e) =>
+                          setForm({ ...form, usefulLifeYears: Math.max(1, Number(e.target.value) || 1) })
+                        }
+                        className={`${inputCls} font-mono tabular-nums`}
+                      />
+                    </Field>
+                    <Field label="Depreciation Method">
+                      <select
+                        value={form.depreciationMethod}
+                        onChange={(e) =>
+                          setForm({
+                            ...form,
+                            depreciationMethod: e.target.value as DepreciationMethod,
+                          })
+                        }
+                        className={inputCls}
+                      >
+                        <option value="Straight-Line">Straight-Line</option>
+                        <option value="Declining Balance">Declining Balance</option>
+                      </select>
+                    </Field>
+                  </div>
+                  {Number(form.unitCost) > 0 && Number(form.usefulLifeYears) > 0 && (
+                    <p className="text-[11px] font-mono text-slate-700">
+                      Est. Annual Depreciation:{' '}
+                      <strong>
+                        {formatCurrency(
+                          (Number(form.unitCost) || 0) / Math.max(1, Number(form.usefulLifeYears) || 1),
+                        )}
+                        /yr
+                      </strong>{' '}
+                      ({(100 / Math.max(1, Number(form.usefulLifeYears) || 1)).toFixed(1)}% per year)
+                    </p>
+                  )}
+                </div>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <Field label="Estimated Unit Cost (Optional)">
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={form.unitCost}
+                    onChange={(e) => setForm({ ...form, unitCost: Number(e.target.value) })}
+                    className={`${inputCls} font-mono tabular-nums`}
+                  />
+                </Field>
+                <Field label="Lead Time in Days (Optional)">
+                  <input
+                    type="number"
+                    min={0}
+                    value={form.leadTimeDays}
+                    onChange={(e) => setForm({ ...form, leadTimeDays: Number(e.target.value) })}
+                    className={`${inputCls} font-mono tabular-nums`}
+                  />
+                </Field>
+              </div>
+              <div className="border border-slate-200 rounded-lg bg-slate-50/70">
+                <button
+                  type="button"
+                  onClick={() => setShowOptionalBuyDetails((v) => !v)}
+                  className="w-full px-3.5 py-2 text-left text-[11px] font-medium text-slate-600 hover:text-slate-900 flex items-center justify-between cursor-pointer"
+                >
+                  <span>Optional details (brand / spec, division, reference code)</span>
+                  <span className="text-slate-400">{showOptionalBuyDetails ? 'Hide' : 'Show'}</span>
+                </button>
+                {showOptionalBuyDetails && (
+                  <div className="px-3.5 pb-3.5 pt-1 grid grid-cols-1 sm:grid-cols-3 gap-3 border-t border-slate-200">
+                    <Field label="Brand / Material Spec">
+                      <input
+                        type="text"
+                        value={form.material}
+                        onChange={(e) => setForm({ ...form, material: e.target.value })}
+                        placeholder="Optional"
+                        className={inputCls}
+                      />
+                    </Field>
+                    <Field label="Reference / Drawing No.">
+                      <input
+                        type="text"
+                        value={form.drawingRef}
+                        onChange={(e) => setForm({ ...form, drawingRef: e.target.value })}
+                        placeholder="Optional"
+                        className={`${inputCls} font-mono`}
+                      />
+                    </Field>
+                    <Field label="Division">
+                      <select
+                        value={form.division}
+                        onChange={(e) => setForm({ ...form, division: e.target.value as Division })}
+                        className={inputCls}
+                      >
+                        {editing && !activeDivisions.includes(form.division) && (
+                          <option value={form.division}>{form.division} (Inactive)</option>
+                        )}
+                        {activeDivisions.map((d) => (
+                          <option key={d} value={d}>{d}</option>
+                        ))}
+                      </select>
+                    </Field>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {!isBuyItem && modalTab === 'details' && (
             <div className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
                 <Field label="Item Code" required>
@@ -785,23 +1142,31 @@ export function EngineeringModule() {
                     className={`${inputCls} font-mono`}
                   />
                 </Field>
-                <Field label="BOM Level / Type" required>
-                  <select
-                    value={form.itemType}
-                    onChange={(e) => setForm({ ...form, itemType: e.target.value as BOMItemType })}
-                    className={inputCls}
-                  >
-                    {BOM_ITEM_TYPES.map((t) => (
-                      <option key={t} value={t}>{t}</option>
-                    ))}
-                  </select>
+                <Field label={formCategory === 'Half Finish' ? 'Sub-Type' : 'Category'}>
+                  {formCategory === 'Half Finish' ? (
+                    <select
+                      value={form.itemType === 'Fabricated Part' ? 'Fabricated Part' : 'Sub-Assembly'}
+                      onChange={(e) => setForm({ ...form, itemType: e.target.value as BOMItemType })}
+                      className={inputCls}
+                    >
+                      <option value="Sub-Assembly">Sub-Assembly</option>
+                      <option value="Fabricated Part">Fabricated Part</option>
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      readOnly
+                      value="End Product"
+                      className={`${inputCls} bg-slate-50 text-slate-600`}
+                    />
+                  )}
                 </Field>
-                <Field label="Revision" required>
+                <Field label="Revision (Optional)">
                   <input
                     type="text"
-                    required
                     value={form.revision}
                     onChange={(e) => setForm({ ...form, revision: e.target.value })}
+                    placeholder="e.g. Rev A"
                     className={`${inputCls} font-mono`}
                   />
                 </Field>
@@ -817,7 +1182,7 @@ export function EngineeringModule() {
                   </select>
                 </Field>
               </div>
-              <Field label="Part / Machine Assembly Name" required>
+              <Field label="Item / Assembly Name" required>
                 <input
                   type="text"
                   required
@@ -841,23 +1206,22 @@ export function EngineeringModule() {
                     ))}
                   </select>
                 </Field>
-                <Field label="Material / Build Spec" required>
+                <Field label="Material / Build Spec (Optional)">
                   <input
                     type="text"
-                    required
                     value={form.material}
                     onChange={(e) => setForm({ ...form, material: e.target.value })}
+                    placeholder="Optional"
                     className={inputCls}
                   />
                 </Field>
-                <Field label="CAD Drawing Ref" required>
+                <Field label="CAD Drawing Ref (Optional)">
                   <input
                     type="text"
-                    required
                     value={form.drawingRef}
                     onChange={(e) => setForm({ ...form, drawingRef: e.target.value })}
                     className={`${inputCls} font-mono`}
-                    placeholder="DWG-505-D.sldasm"
+                    placeholder="Optional"
                   />
                 </Field>
               </div>
@@ -868,7 +1232,6 @@ export function EngineeringModule() {
                       ? 'Base Cost (Auto Rolled-Up)'
                       : 'Std Unit Cost'
                   }
-                  required
                 >
                   <input
                     type="number"
@@ -884,22 +1247,20 @@ export function EngineeringModule() {
                     className={`${inputCls} font-mono tabular-nums disabled:bg-slate-100`}
                   />
                 </Field>
-                <Field label="List Selling Price" required>
+                <Field label="List Selling Price (Optional)">
                   <input
                     type="number"
                     min={0}
                     step="0.01"
-                    required
                     value={form.sellingPrice}
                     onChange={(e) => setForm({ ...form, sellingPrice: Number(e.target.value) })}
                     className={`${inputCls} font-mono tabular-nums`}
                   />
                 </Field>
-                <Field label="Lead Time (Days)" required>
+                <Field label="Lead Time (Days)">
                   <input
                     type="number"
                     min={0}
-                    required
                     value={form.leadTimeDays}
                     onChange={(e) => setForm({ ...form, leadTimeDays: Number(e.target.value) })}
                     className={`${inputCls} font-mono tabular-nums`}
@@ -1237,7 +1598,15 @@ export function EngineeringModule() {
               Cancel
             </button>
             <button type="submit" disabled={saving} className={btnPrimary}>
-              {saving ? 'Saving...' : editing ? 'Update BOM & Routing' : 'Save BOM & Routing'}
+              {saving
+                ? 'Saving...'
+                : editing
+                  ? isBuyItem
+                    ? 'Update Item'
+                    : 'Update BOM & Routing'
+                  : isBuyItem
+                    ? 'Save Buy Item'
+                    : 'Save BOM & Routing'}
             </button>
           </div>
         </form>
